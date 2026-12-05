@@ -25,6 +25,13 @@ Connection::~Connection() {
 
 ErrorOr<void> Connection::Connect() {
 
+  // A failed connection is recoverable: reset to Idle so we can retry.
+  // Without this, State::Failed is terminal and the pilot never reconnects.
+  if (state() == State::Failed) {
+    set_state(State::Idle);
+    m_connection.reset();
+  }
+
   if (state() != State::Idle && state() != State::Closed) {
     return {};
   }
@@ -62,7 +69,9 @@ ErrorOr<void> Connection::Connect() {
   if (m_stop_token.stop_requested()) {
     return make_error(std::errc::operation_canceled, "connection interrupted by shutdown");
   }
-  if (!connected) {
+  // The wait predicate wakes on any non-Pending result, including Failed.
+  // Check explicitly that the connection actually opened.
+  if (!connected || m_connection_result != Result::Open) {
     set_state(State::Failed);
     return make_error(std::errc::not_connected, "connection failed");
   }
@@ -159,7 +168,10 @@ stdexec::sender auto Connection::SenderSend(std::string_view message) {
                        m_message_reply.Activate();
                        auto message_future = m_message_reply.Future();
 
-                       if (state() == State::Closed || state() == State::Closing) {
+                       // Reconnect if the connection is closed, closing, or failed.
+                       // State::Failed was previously terminal, causing the pilot to
+                       // zombie-loop on "invalid state" instead of retrying.
+                       if (state() == State::Closed || state() == State::Closing || state() == State::Failed) {
                          TRY(Connect());
                        }
 

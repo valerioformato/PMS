@@ -51,6 +51,50 @@ std::shared_ptr<WSclient> CreateMockEndpoint() {
   return endpoint;
 }
 
+// An endpoint initialised the same way the production Client does
+// (src/pilot/client/Client.cpp): init_asio + start_perpetual + a dedicated
+// thread running the io_context. Required by tests that actually drive
+// get_connection()/connect(); the bare mock endpoint above is not initialised
+// and would crash there. Call stop() before the Connection object is
+// destroyed: its websocket handlers capture `this`.
+struct RunningEndpoint {
+  std::shared_ptr<WSclient> endpoint;
+  std::thread run_thread;
+  bool stopped = false;
+
+  RunningEndpoint() {
+    endpoint = std::make_shared<WSclient>();
+    endpoint->clear_access_channels(websocketpp::log::alevel::all);
+    endpoint->clear_error_channels(websocketpp::log::elevel::all);
+    endpoint->init_asio();
+    endpoint->start_perpetual();
+    run_thread = std::thread(&WSclient::run, endpoint.get());
+  }
+
+  RunningEndpoint(const RunningEndpoint &) = delete;
+  RunningEndpoint &operator=(const RunningEndpoint &) = delete;
+
+  void stop() {
+    if (stopped) {
+      return;
+    }
+    stopped = true;
+    endpoint->stop_perpetual();
+    if (run_thread.joinable()) {
+      run_thread.join();
+    }
+  }
+
+  ~RunningEndpoint() { stop(); }
+};
+
+// Joins the io thread on scope exit (normal path and exception unwinding),
+// declared after the Connection so it is destroyed before it.
+struct JoinEndpointOnExit {
+  RunningEndpoint &running;
+  ~JoinEndpointOnExit() { running.stop(); }
+};
+
 } // namespace
 
 SCENARIO("Connection: default state after no_connect construction", "[pilot][Connection]") {
@@ -295,16 +339,28 @@ SCENARIO("Connection: Connect no-op from Open state", "[pilot][Connection]") {
   }
 }
 
-SCENARIO("Connection: Connect no-op from Failed state", "[pilot][Connection]") {
-  auto endpoint = CreateMockEndpoint();
+SCENARIO("Connection: Connect from Failed state attempts reconnection (no longer a no-op)", "[pilot][Connection]") {
+  RunningEndpoint running;
+  auto endpoint = running.endpoint;
   std::stop_source stop_source;
   Connection conn(Connection::no_connect, endpoint, "ws://localhost:9999", stop_source.get_token());
+  // Join the io thread before `conn` is destroyed (handlers capture `this`);
+  // runs on both the normal path and exception unwinding.
+  JoinEndpointOnExit guard{running};
 
-  GIVEN("a Connection in Failed state") {
+  GIVEN("a Connection in Failed state with stop requested") {
     ConnectionTestHelper::SetState(conn, Connection::State::Failed);
-    THEN("Connect returns success immediately") {
+    // Request stop so Connect() returns as soon as it starts instead of
+    // waiting 60s for a handshake that will never complete (nothing listens
+    // on localhost:9999). The old behaviour was a no-op success: State::Failed
+    // was terminal and the pilot never reconnected. The new behaviour resets
+    // Failed→Idle and attempts a real connect, which bails out with
+    // operation_canceled.
+    stop_source.request_stop();
+    THEN("Connect leaves Failed state and returns operation_canceled") {
       auto result = ConnectionTestHelper::Connect(conn);
-      REQUIRE(result);
+      REQUIRE(!result);
+      REQUIRE(result.error().Code() == std::make_error_code(std::errc::operation_canceled));
     }
   }
 }
