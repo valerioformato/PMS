@@ -212,36 +212,53 @@ void Worker::MainLoop(std::stop_token stoken, HeartBeat &heartbeat) {
     if (job.contains("finished")) {
       spdlog::info("Worker: no jobs available. Exiting...");
       m_stop_source.request_stop();
+      continue;
     } else if (job.contains("sleep")) {
       sleepTime = std::chrono::minutes(1);
       spdlog::info("Worker: sleeping for {} seconds", sleepTime);
       m_workerState = State::SLEEP;
+    } else if (job.contains("error")) {
+      // server error reply (e.g. {"error": "unknown pilot"} for a pilot that
+      // was reaped while its connection was down): carries no job payload and
+      // dereferencing the missing fields below would throw out of this thread,
+      // so stop the pilot instead
+      spdlog::error("Worker: server rejected the job claim: {}", job.dump());
+      m_stop_source.request_stop();
+      continue;
     }
 
     if (!job.empty() && m_workerState == State::JOB_ACQUIRED) {
       spdlog::info("Worker: got a new job");
       spdlog::trace("Job: {}", job.dump(2));
 
-      // prepare a sandbox directory for the job
-      fs::path wdPath = fs::absolute(fs::path{fmt::format("job_{}", std::string(job["hash"]))});
-      fs::create_directory(wdPath);
-
-      // make the shell script executable
-      fs::path shellScriptPath = wdPath / "pilot_task.sh";
-      std::ofstream shellScript(shellScriptPath.string());
-      fs::permissions(shellScriptPath, fs::perms::owner_all | fs::perms::group_read);
-
-      shellScript << "#! /bin/bash\n";
-
+      // prepare a sandbox directory for the job; a malformed payload (e.g. a
+      // missing or non-string "hash") or a filesystem error must not throw out
+      // of this thread, so the whole preparation is guarded
+      fs::path wdPath;
+      fs::path shellScriptPath;
+      std::ofstream shellScript;
       std::string executable;
       std::vector<std::string> arguments;
       try {
+        wdPath = fs::absolute(fs::path{fmt::format("job_{}", std::string(job["hash"]))});
+        fs::create_directory(wdPath);
+
+        // make the shell script executable
+        shellScriptPath = wdPath / "pilot_task.sh";
+        shellScript.open(shellScriptPath.string());
+        fs::permissions(shellScriptPath, fs::perms::owner_all | fs::perms::group_read);
+
+        shellScript << "#! /bin/bash\n";
+
         executable = job["executable"].get<std::string>();
         auto exeArgs = job["exe_args"];
 
         std::ranges::transform(exeArgs, std::back_inserter(arguments), [](const auto &arg) { return to_string(arg); });
+      } catch (const std::exception &e) {
+        spdlog::error("Worker: Error preparing the job sandbox: {}", e.what());
+        break;
       } catch (...) {
-        spdlog::error("Worker: Error fetching the executable and its arguments");
+        spdlog::error("Worker: Error preparing the job sandbox");
         break;
       }
 
