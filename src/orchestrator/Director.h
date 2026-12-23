@@ -2,6 +2,7 @@
 #define PMS_ORCHESTRATOR_DIRECTOR_H
 
 // c++ headers
+#include <chrono>
 #include <future>
 #include <mutex>
 #include <optional>
@@ -88,10 +89,12 @@ private:
   void ReconcileOrphanJobs();
   void WriteHeartBeatUpdates();
   void DBSync();
+
+  using time_point = std::chrono::system_clock::time_point;
   void SyncStep();
-  ErrorOr<uint64_t> LoadLastSyncTime();
-  ErrorOr<void> SaveLastSyncTime(uint64_t time);
-  ErrorOr<std::size_t> SyncJobsUpdatedSince(uint64_t time);
+  ErrorOr<time_point> LoadLastSyncTime();
+  ErrorOr<void> SaveLastSyncTime(time_point time);
+  ErrorOr<std::size_t> SyncJobsUpdatedSince(time_point time);
 
   ErrorOr<void> UpdateTaskCounts(Orchestrator::Task &task);
 
@@ -114,7 +117,6 @@ private:
 
   ts_queue<json> m_incomingJobs;
 
-  using time_point = std::chrono::system_clock::time_point;
   struct PilotHeartBeat {
     PilotHeartBeat(std::string u, time_point t) : uuid{std::move(u)}, time{t} {};
     std::string uuid;
@@ -126,8 +128,8 @@ private:
   std::mutex m_jobWriter_mx;
   std::vector<DB::Queries::Query> m_jobUpdateRequests;
 
-  // all updates before this time (ms since epoch) are in the backend DB. Empty until read from there
-  std::optional<uint64_t> m_lastSyncTime;
+  // all updates before this time are in the backend DB. Empty until read from there
+  std::optional<time_point> m_lastSyncTime;
 
   std::unordered_map<std::string, Task> m_tasks;
 

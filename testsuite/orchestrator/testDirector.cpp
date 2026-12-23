@@ -714,7 +714,7 @@ SCENARIO("Director: DB sync continues from the saved time after a restart", "[Di
 SCENARIO("Director: a failed DB sync is repeated from the same time", "[Director][DBSync]") {
   Fixture f;
   auto director = f.make_director();
-  constexpr uint64_t last_sync = 1'797'281'470'000;
+  const auto last_sync = PMS::Utils::FromMillisSinceEpoch(1'797'281'470'000);
   director.m_lastSyncTime = last_sync;
 
   GIVEN("a frontend DB that cannot be read") {

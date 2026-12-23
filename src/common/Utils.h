@@ -89,10 +89,16 @@ namespace PMS::Utils {
 template <class... Ts> struct overloaded : Ts... { using Ts::operator()...; };
 template <class... Ts> overloaded(Ts...) -> overloaded<Ts...>;
 
-inline uint64_t CurrentTimeToMillisSinceEpoch() {
-  return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch())
-      .count();
+// NOTE: the DBs store times as milliseconds since epoch. Use these two only when reading from or writing to a DB
+inline uint64_t ToMillisSinceEpoch(std::chrono::system_clock::time_point time) {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(time.time_since_epoch()).count();
 }
+
+inline std::chrono::system_clock::time_point FromMillisSinceEpoch(uint64_t millis) {
+  return std::chrono::system_clock::time_point{std::chrono::milliseconds{millis}};
+}
+
+inline uint64_t CurrentTimeToMillisSinceEpoch() { return ToMillisSinceEpoch(std::chrono::system_clock::now()); }
 
 inline std::vector<std::string_view> TokenizeString(const std::string_view str, const char delimiter) {
   std::vector<std::string_view> tokens;

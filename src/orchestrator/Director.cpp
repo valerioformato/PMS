@@ -852,7 +852,7 @@ void Director::DBSync() {
 void Director::SyncStep() {
   // NOTE: as a safety measure, we add a 10 seconds buffer to the last sync time. Some jobs might get copied twice
   // but it's better than missing some
-  static constexpr uint64_t safetyBuffer = 10'000;
+  static constexpr auto safetyBuffer = std::chrono::seconds(10);
 
   if (!m_lastSyncTime) {
     auto last_sync_time = LoadLastSyncTime();
@@ -861,14 +861,14 @@ void Director::SyncStep() {
       return;
     }
     m_lastSyncTime = last_sync_time.value();
-    if (*m_lastSyncTime == 0)
+    if (*m_lastSyncTime == time_point{})
       m_logger->warn("No last sync time in backend DB, comparing all jobs");
   }
 
-  const auto since = *m_lastSyncTime > safetyBuffer ? *m_lastSyncTime - safetyBuffer : 0;
-  m_logger->debug("Syncing DBs... (lastUpdate > {})", since);
+  const auto since = std::max(*m_lastSyncTime - safetyBuffer, time_point{});
+  m_logger->debug("Syncing DBs... (lastUpdate > {})", Utils::ToMillisSinceEpoch(since));
 
-  const auto start_time = Utils::CurrentTimeToMillisSinceEpoch();
+  const auto start_time = std::chrono::system_clock::now();
   auto synced_jobs = SyncJobsUpdatedSince(since);
   if (!synced_jobs) {
     m_logger->error("Failed to sync DBs, will retry from the same time: {}", synced_jobs.error().Message());
@@ -881,7 +881,7 @@ void Director::SyncStep() {
     m_logger->error("Failed to save the last sync time: {}", result.error().Message());
 }
 
-ErrorOr<uint64_t> Director::LoadLastSyncTime() {
+ErrorOr<Director::time_point> Director::LoadLastSyncTime() {
   auto result = TRY(m_backDB->RunQuery(DB::Queries::Find{
       .collection = "orchestrator",
       .options = {.limit = 1},
@@ -889,27 +889,27 @@ ErrorOr<uint64_t> Director::LoadLastSyncTime() {
   }));
 
   if (result.empty() || !result[0].contains("lastSync") || !result[0]["lastSync"].is_number())
-    return 0;
-  return result[0]["lastSync"].get<uint64_t>();
+    return time_point{};
+  return Utils::FromMillisSinceEpoch(result[0]["lastSync"].get<uint64_t>());
 }
 
-ErrorOr<void> Director::SaveLastSyncTime(uint64_t time) {
+ErrorOr<void> Director::SaveLastSyncTime(time_point time) {
   TRY(m_backDB->RunQuery(DB::Queries::Update{
       .collection = "orchestrator",
       .options = {.limit = 1, .upsert = true},
       .match = {{"name", "DBSync"}},
-      .update = {{"lastSync", time}},
+      .update = {{"lastSync", Utils::ToMillisSinceEpoch(time)}},
   }));
   return {};
 }
 
-ErrorOr<std::size_t> Director::SyncJobsUpdatedSince(uint64_t time) {
+ErrorOr<std::size_t> Director::SyncJobsUpdatedSince(time_point time) {
   // NOTE: after a long outage this can match many jobs, so only ask for the fields we copy and write them in chunks
   static constexpr std::size_t chunkSize = 1000;
 
   const auto jobs = TRY(m_frontDB->RunQuery(DB::Queries::Find{
       .collection = "jobs",
-      .match = {{"lastUpdate", time, DB::Queries::ComparisonOp::GT}},
+      .match = {{"lastUpdate", Utils::ToMillisSinceEpoch(time), DB::Queries::ComparisonOp::GT}},
       .filter = R"({"_id":0,"hash":1,"status":1,"startTime":1,"endTime":1,"pilotUuid":1})"_json,
   }));
 
