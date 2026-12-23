@@ -1,5 +1,18 @@
 # TODO
 
+## Lost job updates (orchestrator restart or outage)
+
+**Goal**: no job status is lost when the orchestrator crashes, restarts or is unreachable for a while.
+
+- [x] Pilot: `JobUpdateSender` drops an update only after the orchestrator has answered; it retries every 5 s, and for up to 5 minutes once the pilot is stopping.
+- [x] Orchestrator: `DBSync` keeps the time of the last successful sync in the backend DB (`orchestrator` collection), moves it only on success and continues from there after a restart. Without a saved time it compares all jobs once.
+- [x] Orchestrator: reuse the listening address, so that a restart after a crash can accept connections at once instead of after about a minute.
+- [ ] Pilot hangs after SIGTERM (also in `v1.1.1`): probably `Worker::Start` and `Worker::Kill` joining the same threads.
+- [ ] Updates are answered "Ok" before they are written to the frontend DB (about once per second), so a crash can still lose the last second.
+- [ ] Release a new version, update the pilots, deploy the orchestrator.
+
+---
+
 ## Summary dependency visibility
 
 - [x] Discover task names from backend jobs, retaining the user filter and existing cached status counters.

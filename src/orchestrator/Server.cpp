@@ -304,6 +304,10 @@ void Server::SetupEndpoint(WSserver &endpoint, unsigned int port) {
   // Initialize Asio
   endpoint.init_asio();
 
+  // Without this a restarted orchestrator can't listen again until the connections left over from before the restart
+  // expire, which takes about a minute
+  endpoint.set_reuse_addr(true);
+
   constexpr unsigned int maxTries = 10;
 
   for (unsigned int iTry = 0; iTry < maxTries; iTry++) {
