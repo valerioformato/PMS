@@ -4,6 +4,7 @@
 // c++ headers
 #include <future>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <unordered_map>
 #include <utility>
@@ -87,6 +88,10 @@ private:
   void ReconcileOrphanJobs();
   void WriteHeartBeatUpdates();
   void DBSync();
+  void SyncStep();
+  ErrorOr<uint64_t> LoadLastSyncTime();
+  ErrorOr<void> SaveLastSyncTime(uint64_t time);
+  ErrorOr<std::size_t> SyncJobsUpdatedSince(uint64_t time);
 
   ErrorOr<void> UpdateTaskCounts(Orchestrator::Task &task);
 
@@ -120,6 +125,9 @@ private:
   std::mutex m_jobUpdateRequests_mx;
   std::mutex m_jobWriter_mx;
   std::vector<DB::Queries::Query> m_jobUpdateRequests;
+
+  // all updates before this time (ms since epoch) are in the backend DB. Empty until read from there
+  std::optional<uint64_t> m_lastSyncTime;
 
   std::unordered_map<std::string, Task> m_tasks;
 

@@ -842,66 +842,115 @@ void Director::ReconcileOrphanJobs() {
 void Director::DBSync() {
   static constexpr auto coolDown = std::chrono::seconds(60);
 
-  static time_point lastCheck = std::chrono::system_clock::now();
-
   do {
-    // NOTE: as a safety measure, we add a 10 seconds buffer to the last check time. Some jobs might get copied twice
-    // but it's better than missing some
-    auto last_check_in_millis_since_epoch = std::chrono::duration_cast<std::chrono::milliseconds>(
-        (lastCheck - std::chrono::seconds(10)).time_since_epoch());
-    DB::Queries::Matches matches{
-        {"lastUpdate", last_check_in_millis_since_epoch.count(), DB::Queries::ComparisonOp::GT},
+    SyncStep();
+  } while (m_exitSignalFuture.wait_for(coolDown) == std::future_status::timeout);
+}
+
+// NOTE: the time of the last sync lives in the backend DB and only moves forward after a successful sync, so nothing is
+// skipped when the orchestrator restarts or when a sync fails: the next one covers the whole time since then
+void Director::SyncStep() {
+  // NOTE: as a safety measure, we add a 10 seconds buffer to the last sync time. Some jobs might get copied twice
+  // but it's better than missing some
+  static constexpr uint64_t safetyBuffer = 10'000;
+
+  if (!m_lastSyncTime) {
+    auto last_sync_time = LoadLastSyncTime();
+    if (!last_sync_time) {
+      m_logger->error("Failed to read the last sync time from backend DB: {}", last_sync_time.error().Message());
+      return;
+    }
+    m_lastSyncTime = last_sync_time.value();
+    if (*m_lastSyncTime == 0)
+      m_logger->warn("No last sync time in backend DB, comparing all jobs");
+  }
+
+  const auto since = *m_lastSyncTime > safetyBuffer ? *m_lastSyncTime - safetyBuffer : 0;
+  m_logger->debug("Syncing DBs... (lastUpdate > {})", since);
+
+  const auto start_time = Utils::CurrentTimeToMillisSinceEpoch();
+  auto synced_jobs = SyncJobsUpdatedSince(since);
+  if (!synced_jobs) {
+    m_logger->error("Failed to sync DBs, will retry from the same time: {}", synced_jobs.error().Message());
+    return;
+  }
+  m_lastSyncTime = start_time;
+  m_logger->debug("DBs synced: {} jobs updated in backend DB", synced_jobs.value());
+
+  if (auto result = SaveLastSyncTime(start_time); !result)
+    m_logger->error("Failed to save the last sync time: {}", result.error().Message());
+}
+
+ErrorOr<uint64_t> Director::LoadLastSyncTime() {
+  auto result = TRY(m_backDB->RunQuery(DB::Queries::Find{
+      .collection = "orchestrator",
+      .options = {.limit = 1},
+      .match = {{"name", "DBSync"}},
+  }));
+
+  if (result.empty() || !result[0].contains("lastSync") || !result[0]["lastSync"].is_number())
+    return 0;
+  return result[0]["lastSync"].get<uint64_t>();
+}
+
+ErrorOr<void> Director::SaveLastSyncTime(uint64_t time) {
+  TRY(m_backDB->RunQuery(DB::Queries::Update{
+      .collection = "orchestrator",
+      .options = {.limit = 1, .upsert = true},
+      .match = {{"name", "DBSync"}},
+      .update = {{"lastSync", time}},
+  }));
+  return {};
+}
+
+ErrorOr<std::size_t> Director::SyncJobsUpdatedSince(uint64_t time) {
+  // NOTE: after a long outage this can match many jobs, so only ask for the fields we copy and write them in chunks
+  static constexpr std::size_t chunkSize = 1000;
+
+  const auto jobs = TRY(m_frontDB->RunQuery(DB::Queries::Find{
+      .collection = "jobs",
+      .match = {{"lastUpdate", time, DB::Queries::ComparisonOp::GT}},
+      .filter = R"({"_id":0,"hash":1,"status":1,"startTime":1,"endTime":1,"pilotUuid":1})"_json,
+  }));
+
+  m_logger->debug("...query done.");
+
+  std::vector<DB::Queries::Query> writeOps;
+  auto flush = [&]() -> ErrorOr<void> {
+    if (!writeOps.empty())
+      TRY(m_backDB->BulkWrite("jobs", std::exchange(writeOps, {})));
+    return {};
+  };
+
+  for (const auto &job : jobs) {
+    DB::Queries::Updates job_update_action = {{"status", job["status"]}};
+
+    auto copy_field = [&](const char *field) {
+      if (job.contains(field))
+        job_update_action.emplace_back(field, job[field]);
     };
 
-    m_logger->debug("Syncing DBs... (lastUpdate > {})", last_check_in_millis_since_epoch.count());
+    const auto status = magic_enum::enum_cast<JobStatus>(to_string_view(job["status"]));
+    if (status == JobStatus::Running) {
+      copy_field("startTime");
+      copy_field("pilotUuid");
+    }
+    if (status == JobStatus::Done || status == JobStatus::Error)
+      copy_field("endTime");
 
-    lastCheck = std::chrono::system_clock::now();
-    auto query_result = m_frontDB->RunQuery(DB::Queries::Find{
+    writeOps.push_back(DB::Queries::Update{
         .collection = "jobs",
-        .match = matches,
+        .options = {.limit = 1},
+        .match = {{"hash", job["hash"]}},
+        .update = job_update_action,
     });
 
-    if (!query_result) {
-      m_logger->error("Failed to query frontend DB for updated jobs: {}", query_result.error().Message());
-      continue;
-    }
+    if (writeOps.size() == chunkSize)
+      TRY(flush());
+  }
+  TRY(flush());
 
-    m_logger->debug("...query done.");
-
-    // auto chunks = query_result | std::views::chunk(m_maxJobTransferQuerySize);
-    std::vector<DB::Queries::Query> writeOps;
-    std::ranges::transform(query_result.value(), std::back_inserter(writeOps), [](const auto &job) {
-      DB::Queries::Matches job_query_match{{"hash", job["hash"]}};
-
-      DB::Queries::Updates job_update_action = {{"status", job["status"]}};
-
-      if (auto status = magic_enum::enum_cast<JobStatus>(to_string_view(job["status"])); status.has_value()) {
-        if (status.value() == JobStatus::Running) {
-          job_update_action.emplace_back("startTime", job["startTime"]);
-          job_update_action.emplace_back("pilotUuid", job["pilotUuid"]);
-        }
-        if ((status.value() == JobStatus::Done || status.value() == JobStatus::Error) && job.contains("endTime")) {
-          job_update_action.emplace_back("endTime", job["endTime"]);
-        }
-      }
-
-      return DB::Queries::Update{
-          .collection = "jobs",
-          .options = {.limit = 1},
-          .match = job_query_match,
-          .update = job_update_action,
-      };
-    });
-
-    if (!writeOps.empty()) {
-      auto write_result = m_backDB->BulkWrite("jobs", writeOps);
-      if (!write_result) {
-        m_logger->error("Failed to write job updates to backend DB");
-      }
-    }
-
-    m_logger->debug("DBs synced: {} jobs updated in backend DB", writeOps.size());
-  } while (m_exitSignalFuture.wait_for(coolDown) == std::future_status::timeout);
+  return jobs.size();
 }
 
 Director::OperationResult Director::ValidateTaskToken(std::string_view task, std::string_view token) const {
