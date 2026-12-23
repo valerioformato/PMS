@@ -96,54 +96,12 @@ void Worker::UpdateJobStatus(const std::string &hash, const std::string &task, J
 
   spdlog::trace("UpdateJobStatus: {}", request.dump(2));
 
-  m_queuedJobUpdates.push(request);
+  m_jobUpdates.Push(request);
 }
 
 void Worker::SendJobUpdates(std::stop_token stoken) {
   m_threadsReady.count_down();
-  while (true) {
-    if (m_queuedJobUpdates.empty()) {
-      if (stoken.stop_requested()) {
-        break;
-      }
-      std::this_thread::sleep_for(std::chrono::milliseconds(100));
-      continue;
-    }
-
-    json request = m_queuedJobUpdates.pop();
-
-    spdlog::trace("SendJobUpdates: {}", request.dump(2));
-    spdlog::debug("Sending status update for job {}: {}", to_string(request["hash"]), to_string(request["status"]));
-
-    auto maybe_reply = m_wsConnection->SyncSend(request.dump());
-    if (!maybe_reply) {
-      spdlog::error("{}", maybe_reply.error().Message());
-    } else if (maybe_reply.value() == "Ok"sv) {
-      spdlog::trace("Job update received by server");
-    } else if (auto &reply = maybe_reply.value(); reply.find_first_of("not allowed") != std::string::npos) {
-      spdlog::error("Server replied: {}", reply);
-      m_stop_source.request_stop();
-    } else {
-      spdlog::error("Unexpected server reply: {}", maybe_reply.value());
-    }
-  }
-
-  // drain remaining items
-  while (!m_queuedJobUpdates.empty()) {
-    json request = m_queuedJobUpdates.pop();
-
-    spdlog::trace("SendJobUpdates (drain): {}", request.dump(2));
-    spdlog::debug("Sending status update for job {}: {}", to_string(request["hash"]), to_string(request["status"]));
-
-    auto maybe_reply = m_wsConnection->SyncSend(request.dump());
-    if (!maybe_reply) {
-      spdlog::error("{}", maybe_reply.error().Message());
-    } else if (maybe_reply.value() == "Ok"sv) {
-      spdlog::trace("Job update received by server");
-    } else {
-      spdlog::error("Unexpected server reply: {}", maybe_reply.value());
-    }
-  }
+  m_jobUpdates.Run(stoken);
 }
 
 void Worker::MainLoop(std::stop_token stoken, HeartBeat &heartbeat) {

@@ -1,5 +1,6 @@
 set(PMSPilot_lib_src 
     HeartBeat.cpp
+    JobUpdateSender.cpp
     PilotConfig.cpp
     Worker.cpp
     client/Client.cpp

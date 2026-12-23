@@ -29,7 +29,7 @@ namespace bp = boost::process::v1;
 
 // our headers
 #include "common/Job.h"
-#include "common/queue.h"
+#include "pilot/JobUpdateSender.h"
 #include "pilot/PilotConfig.h"
 #include "pilot/client/Client.h"
 #include "pilot/filetransfer/FileTransferQueue.h"
@@ -72,7 +72,8 @@ private:
   std::thread m_workerThread;
   std::latch m_threadsReady{2};
 
-  ts_queue<json> m_queuedJobUpdates;
+  JobUpdateSender m_jobUpdates{[this](std::string_view message) { return m_wsConnection->SyncSend(message); },
+                               [this]() { m_stop_source.request_stop(); }};
   std::thread m_jobUpdateThread;
   void SendJobUpdates(std::stop_token stoken);
 
