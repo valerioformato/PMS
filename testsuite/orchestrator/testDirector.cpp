@@ -641,6 +641,146 @@ SCENARIO("Director: queued nonterminal status cannot revive a retired job", "[Di
 }
 
 // ---------------------------------------------------------------------------
+// DB sync
+// ---------------------------------------------------------------------------
+
+namespace {
+bool is_sync_time_query(const Queries::Query &query) {
+  return std::holds_alternative<Queries::Find>(query) && std::get<Queries::Find>(query).collection == "orchestrator";
+}
+
+bool is_sync_time_update(const Queries::Query &query) {
+  return std::holds_alternative<Queries::Update>(query) &&
+         std::get<Queries::Update>(query).collection == "orchestrator";
+}
+
+// the "lastUpdate > x" bound of a query for updated jobs
+uint64_t updated_since(const Queries::Query &query) {
+  const auto &match = std::get<Queries::Find>(query).match;
+  REQUIRE(match.size() == 1);
+  REQUIRE(match[0].key == "lastUpdate");
+  REQUIRE(match[0].op == Queries::ComparisonOp::GT);
+  return match[0].value.get<uint64_t>();
+}
+
+uint64_t saved_time(const Queries::Query &query) {
+  const auto &update = std::get<Queries::Update>(query).update;
+  REQUIRE(update.size() == 1);
+  REQUIRE(update[0].key == "lastSync");
+  return update[0].value.get<uint64_t>();
+}
+
+const json finished_job = {{"hash", "job-1"}, {"status", "Done"}, {"endTime", 1234}};
+} // namespace
+
+SCENARIO("Director: DB sync continues from the saved time after a restart", "[Director][DBSync]") {
+  Fixture f;
+  auto director = f.make_director();
+
+  GIVEN("a last sync time saved by a previous orchestrator") {
+    constexpr uint64_t saved = 1'797'281'470'000;
+    REQUIRE_CALL(*f.backMock, RunQuery(trompeloeil::_))
+        .WITH(is_sync_time_query(_1))
+        .RETURN(json::array({{{"name", "DBSync"}, {"lastSync", saved}}}));
+
+    WHEN("the new orchestrator syncs for the first time") {
+      const auto before = PMS::Utils::CurrentTimeToMillisSinceEpoch();
+      uint64_t since = 0;
+      uint64_t new_time = 0;
+      std::vector<Queries::Query> writes;
+      REQUIRE_CALL(*f.frontMock, RunQuery(trompeloeil::_))
+          .LR_SIDE_EFFECT(since = updated_since(_1))
+          .RETURN(json::array({finished_job}));
+      REQUIRE_CALL(*f.backMock, BulkWrite("jobs", trompeloeil::_)).LR_SIDE_EFFECT(writes = _2).RETURN(json{});
+      REQUIRE_CALL(*f.backMock, RunQuery(trompeloeil::_))
+          .WITH(is_sync_time_update(_1))
+          .LR_SIDE_EFFECT(new_time = saved_time(_1))
+          .RETURN(json{});
+
+      director.SyncStep();
+
+      THEN("jobs that finished before the restart are copied, and the new time is saved") {
+        REQUIRE(since == saved - 10'000);
+        REQUIRE(writes.size() == 1);
+        const auto &write = std::get<Queries::Update>(writes[0]);
+        REQUIRE(write.match == Queries::Matches{{"hash", "job-1"}});
+        REQUIRE(write.update == Queries::Updates{{"status", "Done"}, {"endTime", 1234}});
+        REQUIRE(new_time >= before);
+      }
+    }
+  }
+}
+
+SCENARIO("Director: a failed DB sync is repeated from the same time", "[Director][DBSync]") {
+  Fixture f;
+  auto director = f.make_director();
+  const auto last_sync = PMS::Utils::FromMillisSinceEpoch(1'797'281'470'000);
+  director.m_lastSyncTime = last_sync;
+
+  GIVEN("a frontend DB that cannot be read") {
+    REQUIRE_CALL(*f.frontMock, RunQuery(trompeloeil::_)).RETURN(make_error(std::errc::io_error, "DB error"));
+
+    WHEN("a sync runs") {
+      director.SyncStep();
+      THEN("the last sync time does not move") { REQUIRE(director.m_lastSyncTime == last_sync); }
+    }
+  }
+
+  GIVEN("a backend DB that cannot be written") {
+    REQUIRE_CALL(*f.frontMock, RunQuery(trompeloeil::_)).RETURN(json::array({finished_job}));
+    REQUIRE_CALL(*f.backMock, BulkWrite("jobs", trompeloeil::_)).RETURN(make_error(std::errc::io_error, "DB error"));
+
+    WHEN("a sync runs") {
+      director.SyncStep();
+      THEN("the last sync time does not move") { REQUIRE(director.m_lastSyncTime == last_sync); }
+    }
+  }
+}
+
+SCENARIO("Director: first DB sync without a saved time", "[Director][DBSync]") {
+  Fixture f;
+  auto director = f.make_director();
+
+  GIVEN("a saved time that cannot be read") {
+    REQUIRE_CALL(*f.backMock, RunQuery(trompeloeil::_))
+        .WITH(is_sync_time_query(_1))
+        .RETURN(make_error(std::errc::io_error, "DB error"));
+
+    WHEN("a sync runs") {
+      director.SyncStep();
+      THEN("nothing is copied, and the time is read again at the next sync") {
+        REQUIRE_FALSE(director.m_lastSyncTime.has_value());
+      }
+    }
+  }
+
+  GIVEN("no saved time and more jobs than fit in one write") {
+    REQUIRE_CALL(*f.backMock, RunQuery(trompeloeil::_)).WITH(is_sync_time_query(_1)).RETURN(json::array());
+
+    WHEN("a sync runs") {
+      auto jobs = json::array();
+      for (int i = 0; i < 2500; ++i)
+        jobs.push_back({{"hash", fmt::format("job-{}", i)}, {"status", "Done"}});
+      uint64_t since = 1;
+      std::vector<std::size_t> chunks;
+      REQUIRE_CALL(*f.frontMock, RunQuery(trompeloeil::_)).LR_SIDE_EFFECT(since = updated_since(_1)).RETURN(jobs);
+      REQUIRE_CALL(*f.backMock, BulkWrite("jobs", trompeloeil::_))
+          .TIMES(3)
+          .LR_SIDE_EFFECT(chunks.push_back(_2.size()))
+          .RETURN(json{});
+      REQUIRE_CALL(*f.backMock, RunQuery(trompeloeil::_)).WITH(is_sync_time_update(_1)).RETURN(json{});
+
+      director.SyncStep();
+
+      THEN("all jobs are compared, in chunks") {
+        REQUIRE(since == 0);
+        REQUIRE(chunks == std::vector<std::size_t>{1000, 1000, 500});
+      }
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
 // ResetFailedJobs
 // ---------------------------------------------------------------------------
 

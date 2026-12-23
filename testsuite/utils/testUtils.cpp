@@ -1,3 +1,4 @@
+#include <chrono>
 #include <memory>
 
 #include <catch2/catch_test_macros.hpp>
@@ -278,6 +279,28 @@ SCENARIO("Testing the TRY macros", "[Utils][TRY]") {
 
         REQUIRE(result);
       }
+    }
+  }
+}
+
+SCENARIO("Utils: times are converted to and from the milliseconds stored in the DBs", "[Utils]") {
+  using namespace PMS::Utils;
+  using namespace std::chrono_literals;
+  using time_point = std::chrono::system_clock::time_point;
+
+  GIVEN("a time with a fraction of a millisecond") {
+    const auto time = time_point{1'797'281'470'123ms + 400us};
+
+    THEN("it is stored in whole milliseconds, and read back as the same time to the millisecond") {
+      REQUIRE(ToMillisSinceEpoch(time) == 1'797'281'470'123);
+      REQUIRE(FromMillisSinceEpoch(ToMillisSinceEpoch(time)) == time - 400us);
+    }
+  }
+
+  GIVEN("the epoch") {
+    THEN("it is stored as zero") {
+      REQUIRE(ToMillisSinceEpoch(time_point{}) == 0);
+      REQUIRE(FromMillisSinceEpoch(0) == time_point{});
     }
   }
 }
