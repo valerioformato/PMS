@@ -100,10 +100,18 @@ SCENARIO("toUserCommand: valid user commands", "[Server][CommandParsing]") {
   }
 
   GIVEN("A valid resetJobs message") {
-    auto msg = json::parse(R"({"command": "resetJobs", "match": {}})");
+    auto msg = json::parse(R"({"command": "resetJobs", "match": {}, "task": "t1", "token": "tok"})");
     WHEN("toUserCommand is called") {
       auto result = toUserCommand(msg);
       THEN("A ResetJobs command is returned") { REQUIRE(std::holds_alternative<OrchCommand<ResetJobs>>(result)); }
+    }
+  }
+
+  GIVEN("A resetJobs message without a token") {
+    auto msg = json::parse(R"({"command": "resetJobs", "match": {}, "task": "t1"})");
+    WHEN("toUserCommand is called") {
+      auto result = toUserCommand(msg);
+      THEN("it is refused") { REQUIRE(std::holds_alternative<OrchCommand<InvalidCommand>>(result)); }
     }
   }
 

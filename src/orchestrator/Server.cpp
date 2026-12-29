@@ -120,13 +120,20 @@ PMS::Async<std::string> Server::HandleCommand(UserCommand &&command) const {
                 co_await m_director->QueryBackDB(IDirector::QueryOperation::Find, ucmd.cmd.match, ucmd.cmd.filter);
             co_return result ? result.value() : std::string{result.error().Message()};
           },
-          // reset jobs to pending status and 0 retries
+          // reset jobs of a task to pending status and 0 retries
           [this](const OrchCommand<ResetJobs> &ucmd) -> PMS::Async<std::string> {
+            auto [valid, serverReply] = ValidateTaskToken(ucmd.cmd.task, ucmd.cmd.token);
+            if (!valid) {
+              co_return serverReply;
+            }
+            // the token is only good for the jobs of its own task, whatever "match" says
+            json match = ucmd.cmd.match;
+            match["task"] = ucmd.cmd.task;
+
             json updateAction;
             updateAction["$set"]["status"] = magic_enum::enum_name(JobStatus::Pending);
             updateAction["$set"]["retries"] = 0;
-            auto result =
-                co_await m_director->QueryBackDB(IDirector::QueryOperation::UpdateMany, ucmd.cmd.match, updateAction);
+            auto result = co_await m_director->QueryBackDB(IDirector::QueryOperation::UpdateMany, match, updateAction);
             co_return result ? result.value() : std::string{result.error().Message()};
           },
           // query db for pilot info

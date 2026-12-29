@@ -90,7 +90,9 @@ public:
 
   Async<ErrorOr<std::string>> Summary(const std::string &) override { co_return summary_result; }
 
-  Async<ErrorOr<std::string>> QueryBackDB(QueryOperation, const json &, const json &) override {
+  std::vector<json> back_db_matches;
+  Async<ErrorOr<std::string>> QueryBackDB(QueryOperation, const json &match, const json &) override {
+    back_db_matches.push_back(match);
     co_return query_back_db_result;
   }
 
@@ -304,12 +306,36 @@ SCENARIO("HandleCommand: FindJobs", "[Server][HandleCommand]") {
 SCENARIO("HandleCommand: ResetJobs", "[Server][HandleCommand]") {
   auto mock = std::make_shared<MockDirector>();
   mock->query_back_db_result = std::string{R"(Matched 5 jobs. Updated 5 jobs)"};
+  mock->valid_tokens["myTask"] = "valid-token";
   ServerProxy server{mock};
 
   GIVEN("the DB update succeeds") {
     WHEN("HandleCommand is called with resetJobs") {
-      auto reply = run_user(server, OrchCommand<ResetJobs>{{.match = json{}}});
+      auto reply =
+          run_user(server, OrchCommand<ResetJobs>{{.match = json{}, .task = "myTask", .token = "valid-token"}});
       THEN("the reply reflects the update") { REQUIRE_FALSE(reply.empty()); }
+    }
+
+    WHEN("the match names no task, or another one") {
+      for (const auto &match :
+           {json::object(), json{{"task", "other"}, {"status", "Done"}}, json{{"task", {{"$ne", ""}}}}})
+        run_user(server, OrchCommand<ResetJobs>{{.match = match, .task = "myTask", .token = "valid-token"}});
+      THEN("only jobs of the task the token belongs to are reset") {
+        REQUIRE(mock->back_db_matches.size() == 3);
+        for (const auto &match : mock->back_db_matches)
+          REQUIRE(match["task"] == "myTask");
+        REQUIRE(mock->back_db_matches[1]["status"] == "Done");
+      }
+    }
+  }
+
+  GIVEN("a wrong token or an unknown task") {
+    auto wrong = run_user(server, OrchCommand<ResetJobs>{{.match = json{}, .task = "myTask", .token = "bad"}});
+    auto unknown = run_user(server, OrchCommand<ResetJobs>{{.match = json{}, .task = "other", .token = "valid-token"}});
+    THEN("no job is touched") {
+      REQUIRE(wrong.find("Invalid token") != std::string::npos);
+      REQUIRE(unknown.find("does not exist") != std::string::npos);
+      REQUIRE(mock->back_db_matches.empty());
     }
   }
 }

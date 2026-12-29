@@ -126,7 +126,7 @@ UserCommand toUserCommand(const json &msg) {
     break;
   case UserCommandType::ResetJobs:
     if (ValidateJsonCommand<ResetJobs>(msg))
-      return OrchCommand<ResetJobs>{msg["match"]};
+      return OrchCommand<ResetJobs>{msg["match"], to_string(msg["task"]), to_string(msg["token"])};
     errorMessage = fmt::format("Invalid command arguments. Required fields are: {}", ResetJobs::requiredFields);
     break;
   case UserCommandType::FindPilots:

@@ -8,7 +8,8 @@
 - [x] `retryJobs`: put all jobs of a task that ended badly (`Failed`, `Error`, transfer errors) back to `Pending` with all their retries.
 - [x] `removePilot`: retire a pilot that sent no heartbeat for 3 minutes. Refuses if the pilot is alive.
 - [x] Every admin action is logged and kept in the backend DB (`adminActions` collection): who, what, when, result.
-- [ ] `resetJobs` needs no token, and the user port is public: anyone can reset any job.
+- [x] `resetJobs` needed no token although the user port is public. It now takes `task` and `token` like the other commands, and only resets jobs of that task.
+- [ ] `findJobs`, `findPilots` and `createTask` still need no token.
 - [ ] Deploy: admin port in the config, network policy that lets only the monitor reach it.
 
 ---
