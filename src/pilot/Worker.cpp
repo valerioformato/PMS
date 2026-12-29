@@ -20,7 +20,9 @@
 #include "PMSVersion.h"
 #include "common/Job.h"
 #include "common/JsonUtils.h"
+#include "common/Utils.h"
 #include "pilot/HeartBeat.h"
+#include "pilot/JobProcess.h"
 #include "pilot/PilotInfo.h"
 #include "pilot/Worker.h"
 
@@ -68,19 +70,14 @@ ErrorOr<void> Worker::Register(const Info &info) {
 void Worker::Start() {
   HeartBeat heartbeat{m_uuid, m_wsClient->PersistentConnection()};
   m_workerThread = std::thread{&Worker::MainLoop, this, m_stop_token, std::ref(heartbeat)};
-  m_jobUpdateThread = std::thread{&Worker::SendJobUpdates, this, m_stop_token};
+  m_jobUpdateThread = std::thread{&Worker::SendJobUpdates, this, m_updatesStopSource.get_token()};
   m_threadsReady.wait();
   m_workerThread.join();
-  m_stop_source.request_stop();
+  m_updatesStopSource.request_stop();
   m_jobUpdateThread.join();
 }
 
-void Worker::Kill() {
-  m_stop_source.request_stop();
-  m_workerThread.join();
-  m_jobUpdateThread.join();
-  m_jobProcess.terminate();
-}
+void Worker::Kill() { m_stop_source.request_stop(); }
 
 void Worker::UpdateJobStatus(const std::string &hash, const std::string &task, JobStatus status) {
   if (status == JobStatus::Error) {
@@ -153,7 +150,7 @@ void Worker::MainLoop(std::stop_token stoken, HeartBeat &heartbeat) {
       } else {
         spdlog::warn("No connection to server. Waiting...");
         m_workerState = State::WAIT;
-        std::this_thread::sleep_for(std::chrono::seconds(10));
+        Utils::SleepFor(std::chrono::seconds(10), stoken);
         continue;
       }
     }
@@ -257,6 +254,20 @@ void Worker::MainLoop(std::stop_token stoken, HeartBeat &heartbeat) {
         }
       }
 
+      // the pilot can be stopped before the job has started
+      auto stopBeforeStart = [&]() {
+        if (!stoken.stop_requested())
+          return false;
+        spdlog::warn("Worker: Requested termination. The job was not started");
+        UpdateJobStatus(to_string(job["hash"]), to_string(job["task"]), JobStatus::Error);
+        shellScript.close();
+        fs::remove_all(wdPath);
+        return true;
+      };
+
+      if (stopBeforeStart())
+        continue;
+
       // check for inbound file transfers
       if (job.contains("input")) {
         FileTransferQueue ftQueue;
@@ -279,6 +290,9 @@ void Worker::MainLoop(std::stop_token stoken, HeartBeat &heartbeat) {
           continue;
         }
         spdlog::trace("Inbound transfers completed");
+
+        if (stopBeforeStart())
+          continue;
       }
 
       spdlog::trace("{} ({}, {}, {})", executable, jobIO.stdin, jobIO.stdout, jobIO.stderr);
@@ -304,16 +318,22 @@ void Worker::MainLoop(std::stop_token stoken, HeartBeat &heartbeat) {
       m_workerState = State::RUN;
 
       std::error_code procError;
-      m_jobProcess = bp::child(bp::search_path("sh"), shellScriptPath.filename().string(), bp::std_out > jobIO.stdout,
-                               bp::std_err > jobIO.stderr, bp::std_in < jobIO.stdin, bp::start_dir(wdPath.string()),
-                               bp::shell, procError);
+      bp::child jobProcess{bp::search_path("sh"),
+                           shellScriptPath.filename().string(),
+                           bp::std_out > jobIO.stdout,
+                           bp::std_err > jobIO.stderr,
+                           bp::std_in < jobIO.stdin,
+                           bp::start_dir(wdPath.string()),
+                           bp::shell,
+                           OwnProcessGroup{},
+                           procError};
 
       // set status to "Running"
       UpdateJobStatus(to_string(job["hash"]), to_string(job["task"]), JobStatus::Running);
 
-      m_jobProcess.wait();
+      const auto outcome = procError ? JobOutcome::Finished : WaitForJob(jobProcess, stoken);
 
-      spdlog::debug("Process exited with code {}", m_jobProcess.exit_code());
+      spdlog::debug("Process exited with code {}", jobProcess.exit_code());
 
       auto dump_file = [](const std::string_view filePath) {
         std::ifstream file(filePath.data());
@@ -327,20 +347,20 @@ void Worker::MainLoop(std::stop_token stoken, HeartBeat &heartbeat) {
       };
 
       JobStatus nextJobStatus;
-      if (procError || m_jobProcess.exit_code()) {
+      if (outcome == JobOutcome::Interrupted) {
+        spdlog::warn("Worker: Requested termination. Marking job as failed...");
+        nextJobStatus = JobStatus::Error;
+      } else if (procError || jobProcess.exit_code()) {
         spdlog::error("Worker: Job exited with an error. Dumping stderr:");
         dump_file(jobIO.stderr);
-        nextJobStatus = JobStatus::Error;
-      } else if (stoken.stop_requested()) {
-        spdlog::warn("Worker: Requested termination. Marking job as failed...");
         nextJobStatus = JobStatus::Error;
       } else {
         spdlog::info("Worker: Job done");
         nextJobStatus = JobStatus::Done;
       }
 
-      // check for outbound file transfers
-      if (job.contains("output")) {
+      // check for outbound file transfers. The output of an interrupted job may be incomplete
+      if (outcome == JobOutcome::Finished && job.contains("output")) {
         FileTransferQueue ftQueue;
         auto fts = ParseFileTransferRequest(FileTransferType::Outbound, job["output"], wdPath.string());
         for (const auto &ftJob : fts) {
@@ -373,7 +393,7 @@ void Worker::MainLoop(std::stop_token stoken, HeartBeat &heartbeat) {
       }
 
     } else if (!stoken.stop_requested()) {
-      std::this_thread::sleep_for(sleepTime);
+      Utils::SleepFor(sleepTime, stoken);
 
       auto delta = std::chrono::system_clock::now() - lastJobFinished;
       if (delta > maxWaitTime) {
