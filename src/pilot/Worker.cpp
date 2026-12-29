@@ -318,7 +318,8 @@ void Worker::MainLoop(std::stop_token stoken, HeartBeat &heartbeat) {
       m_workerState = State::RUN;
 
       std::error_code procError;
-      bp::child jobProcess{bp::search_path("sh"),
+      // NOTE: bp::search_path crashes when Boost was built with another standard library (libstdc++ vs. libc++)
+      bp::child jobProcess{"/bin/sh",
                            shellScriptPath.filename().string(),
                            bp::std_out > jobIO.stdout,
                            bp::std_err > jobIO.stderr,

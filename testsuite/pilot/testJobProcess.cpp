@@ -35,7 +35,7 @@ struct Sandbox {
 };
 
 bp::child launch(const Sandbox &sandbox, const std::string &script) {
-  return bp::child{bp::search_path("sh"), "-c", script, bp::start_dir(sandbox.dir.string()), OwnProcessGroup{}};
+  return bp::child{"/bin/sh", "-c", script, bp::start_dir(sandbox.dir.string()), OwnProcessGroup{}};
 }
 
 bool is_running(pid_t pid) {
