@@ -189,4 +189,22 @@ SCENARIO("OrchestratorConfig: invalid JSON syntax in file", "[OrchestratorConfig
   }
 }
 
+SCENARIO("OrchestratorConfig: admin port", "[OrchestratorConfig]") {
+  json cfg{{"back_dbhost", "b"},
+           {"back_dbname", "b"},
+           {"front_dbhost", "f"},
+           {"front_dbname", "f"},
+           {"listeningPort", 9000}};
+
+  WHEN("it is not given") {
+    auto path = write_temp_config(cfg);
+    THEN("it is disabled") { REQUIRE(Config{path.string()}.adminPort == 0); }
+  }
+  WHEN("it is given") {
+    cfg["adminPort"] = 9002;
+    auto path = write_temp_config(cfg);
+    THEN("it is used") { REQUIRE(Config{path.string()}.adminPort == 9002); }
+  }
+}
+
 } // namespace PMS::Tests::Orchestrator

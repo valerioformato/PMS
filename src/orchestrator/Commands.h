@@ -7,6 +7,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "orchestrator/AdminCommands.h"
 #include "orchestrator/PilotCommands.h"
 #include "orchestrator/UserCommands.h"
 
@@ -28,6 +29,8 @@ using UserCommand =
 using PilotCommand = std::variant<OrchCommand<InvalidCommand>, OrchCommand<ClaimJob>, OrchCommand<UpdateJobStatus>,
                                   OrchCommand<RegisterNewPilot>, OrchCommand<UpdateHeartBeat>,
                                   OrchCommand<DeleteHeartBeat>, OrchCommand<Test>>;
+
+using AdminCommand = std::variant<OrchCommand<InvalidCommand>, OrchCommand<RetryJobs>, OrchCommand<RemovePilot>>;
 
 template <typename Command> static inline bool ValidateJsonCommand(const json &msg) {
   return std::accumulate(begin(Command::requiredFields), end(Command::requiredFields), true,

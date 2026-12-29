@@ -1,5 +1,19 @@
 # TODO
 
+## Admin commands for the monitor
+
+**Goal**: people who signed in to `pms-monitor` can act on tasks and pilots, without task tokens and without the monitor writing to the DBs.
+
+- [x] Admin port (`adminPort` in the config, off by default): `POST /admin` with a JSON body, plain HTTP. It asks for no token, so it must never be exposed outside the cluster.
+- [x] `retryJobs`: put all jobs of a task that ended badly (`Failed`, `Error`, transfer errors) back to `Pending` with all their retries.
+- [x] `removePilot`: retire a pilot that sent no heartbeat for 3 minutes. Refuses if the pilot is alive.
+- [x] Every admin action is logged and kept in the backend DB (`adminActions` collection): who, what, when, result.
+- [x] `resetJobs` needed no token although the user port is public. It now takes `task` and `token` like the other commands, and only resets jobs of that task.
+- [ ] `findJobs`, `findPilots` and `createTask` still need no token.
+- [ ] Deploy: admin port in the config, network policy that lets only the monitor reach it.
+
+---
+
 ## Lost job updates (orchestrator restart or outage)
 
 **Goal**: no job status is lost when the orchestrator crashes, restarts or is unreachable for a while.
@@ -7,9 +21,9 @@
 - [x] Pilot: `JobUpdateSender` drops an update only after the orchestrator has answered; it retries every 5 s, and for up to 5 minutes once the pilot is stopping.
 - [x] Orchestrator: `DBSync` keeps the time of the last successful sync in the backend DB (`orchestrator` collection), moves it only on success and continues from there after a restart. Without a saved time it compares all jobs once.
 - [x] Orchestrator: reuse the listening address, so that a restart after a crash can accept connections at once instead of after about a minute.
-- [ ] Pilot hangs after SIGTERM (also in `v1.1.1`): probably `Worker::Start` and `Worker::Kill` joining the same threads.
+- [ ] Pilot hangs after SIGTERM (also in `v1.1.2`): probably `Worker::Start` and `Worker::Kill` joining the same threads.
 - [ ] Updates are answered "Ok" before they are written to the frontend DB (about once per second), so a crash can still lose the last second.
-- [ ] Release a new version, update the pilots, deploy the orchestrator.
+- [x] Released and deployed as `v1.1.2`.
 
 ---
 

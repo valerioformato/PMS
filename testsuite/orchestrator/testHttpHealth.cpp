@@ -62,6 +62,13 @@ public:
     co_return ErrorOr<std::string>{std::string{R"({"result":[]})"}};
   }
   Async<ErrorOr<void>> ResetFailedJobs(std::string_view) override { co_return ErrorOr<void>{}; }
+  Async<ErrorOr<std::size_t>> RetryJobs(std::string_view task) override {
+    if (task != "t1")
+      co_return make_error(std::errc::invalid_argument, "no such task");
+    co_return std::size_t{7};
+  }
+  Async<ErrorOr<void>> RemoveSilentPilot(std::string_view) override { co_return ErrorOr<void>{}; }
+  Async<ErrorOr<void>> RecordAdminAction(const AdminAction &) override { co_return ErrorOr<void>{}; }
 };
 
 struct HttpResponse {
@@ -80,22 +87,29 @@ bool port_is_available(unsigned short port) {
   return !error;
 }
 
+// two for users and pilots, one for admin commands
 unsigned short find_adjacent_ports() {
-  for (unsigned int port = 30000; port < 60000; port += 2) {
+  for (unsigned int port = 30000; port < 60000; port += 3) {
     if (port_is_available(static_cast<unsigned short>(port)) &&
-        port_is_available(static_cast<unsigned short>(port + 1))) {
+        port_is_available(static_cast<unsigned short>(port + 1)) &&
+        port_is_available(static_cast<unsigned short>(port + 2))) {
       return static_cast<unsigned short>(port);
     }
   }
-  throw std::runtime_error{"Could not find two adjacent ports for Server test"};
+  throw std::runtime_error{"Could not find three adjacent ports for Server test"};
 }
 
-HttpResponse get(unsigned short port, std::string_view resource) {
+HttpResponse request(unsigned short port, std::string_view method, std::string_view resource,
+                     std::string_view body = {}) {
   boost::asio::io_context context;
   boost::asio::ip::tcp::socket socket{context};
   socket.connect({boost::asio::ip::make_address("127.0.0.1"), port});
 
-  const auto request = "GET " + std::string{resource} + " HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+  auto request =
+      std::string{method} + " " + std::string{resource} + " HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n";
+  if (!body.empty())
+    request += "Content-Length: " + std::to_string(body.size()) + "\r\n";
+  request += "\r\n" + std::string{body};
   boost::asio::write(socket, boost::asio::buffer(request));
 
   boost::system::error_code error;
@@ -121,10 +135,13 @@ HttpResponse get(unsigned short port, std::string_view resource) {
   };
 }
 
+HttpResponse get(unsigned short port, std::string_view resource) { return request(port, "GET", resource); }
+
 class RunningServer {
 public:
-  RunningServer()
-      : m_port{find_adjacent_ports()}, m_server{m_port, std::make_shared<NoopDirector>(), 1}, m_thread{[this] {
+  explicit RunningServer(bool withAdmin = false)
+      : m_port{find_adjacent_ports()}, m_adminPort{static_cast<unsigned short>(m_port + 2)},
+        m_server{m_port, std::make_shared<NoopDirector>(), 1, withAdmin ? m_adminPort : 0u}, m_thread{[this] {
           m_server.Start();
         }} {
     const auto deadline = std::chrono::steady_clock::now() + 2s;
@@ -152,9 +169,14 @@ public:
   RunningServer &operator=(const RunningServer &) = delete;
 
   HttpResponse get(std::string_view resource) const { return ::get(m_port, resource); }
+  HttpResponse post(unsigned int offset, std::string_view resource, std::string_view body) const {
+    return ::request(static_cast<unsigned short>(m_port + offset), "POST", resource, body);
+  }
+  unsigned short admin_port() const { return m_adminPort; }
 
 private:
   unsigned short m_port;
+  unsigned short m_adminPort;
   Server m_server;
   std::thread m_thread;
 };
@@ -181,5 +203,60 @@ SCENARIO("Server rejects unknown plain HTTP resources", "[Server][HttpHealth]") 
     const auto response = server.get("/not-a-health-endpoint");
 
     THEN("the resource is not reported as healthy") { REQUIRE(response.status == 404); }
+  }
+}
+
+SCENARIO("Server accepts admin commands on the admin port only", "[Server][Admin]") {
+  static constexpr auto retry = R"({"command": "retryJobs", "task": "t1", "user": "anna"})";
+
+  GIVEN("a server with an admin port") {
+    RunningServer server{true};
+
+    THEN("a command is run and answered") {
+      const auto response = server.post(2, "/admin", retry);
+      REQUIRE(response.status == 200);
+      REQUIRE(json::parse(response.body) == json{{"succeeded", true}, {"message", "7 jobs back in the queue"}});
+    }
+
+    THEN("a command that fails says so") {
+      const auto response = server.post(2, "/admin", R"({"command": "retryJobs", "task": "t2", "user": "anna"})");
+      REQUIRE(response.status == 400);
+      REQUIRE(json::parse(response.body)["succeeded"] == false);
+    }
+
+    THEN("anything else is refused") {
+      REQUIRE(server.post(2, "/admin", "not json").status == 400);
+      REQUIRE(server.post(2, "/admin", R"({"command": "retryJobs", "task": "t1"})").status == 400);
+      REQUIRE(server.post(2, "/admin", R"({"command": "retryJobs", "task": {"$ne": ""}, "user": "anna"})").status ==
+              400);
+      REQUIRE(server.post(2, "/other", retry).status == 404);
+      REQUIRE(get(server.admin_port(), "/admin").status == 404);
+    }
+
+    THEN("the public ports do not know the command") {
+      REQUIRE(server.post(0, "/admin", retry).status == 404);
+      REQUIRE(server.post(1, "/admin", retry).status == 404);
+    }
+
+    THEN("a client that leaves early does no harm") {
+      for (int i = 0; i < 20; ++i) {
+        boost::asio::io_context context;
+        boost::asio::ip::tcp::socket socket{context};
+        socket.connect({boost::asio::ip::make_address("127.0.0.1"), server.admin_port()});
+        const auto message =
+            "POST /admin HTTP/1.1\r\nHost: x\r\nContent-Length: " + std::to_string(std::string_view{retry}.size()) +
+            "\r\n\r\n" + retry;
+        boost::asio::write(socket, boost::asio::buffer(message));
+        socket.set_option(boost::asio::socket_base::linger{true, 0});
+      }
+      REQUIRE(server.post(2, "/admin", retry).status == 200);
+    }
+  }
+
+  GIVEN("a server without an admin port") {
+    RunningServer server;
+    THEN("nothing listens there") {
+      REQUIRE_THROWS_AS(get(server.admin_port(), "/admin"), boost::system::system_error);
+    }
   }
 }

@@ -34,8 +34,10 @@ struct FindJobs {
 
 struct ResetJobs {
   json match;
+  std::string task;
+  std::string token;
 
-  constexpr static std::array requiredFields{"match"sv};
+  constexpr static std::array requiredFields{"match"sv, "task"sv, "token"sv};
 };
 
 struct FindPilots {

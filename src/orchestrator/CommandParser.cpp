@@ -43,6 +43,11 @@ enum class PilotCommandType {
   Test,
 };
 
+enum class AdminCommandType {
+  RetryJobs,
+  RemovePilot,
+};
+
 const std::unordered_map<std::string_view, UserCommandType> commandLUT{
     {"submitJob"sv, UserCommandType::SubmitJob},
     {"findJobs"sv, UserCommandType::FindJobs},
@@ -64,6 +69,11 @@ const std::unordered_map<std::string_view, PilotCommandType> pilotCommandLUT{
     {"p_updateHeartBeat"sv, PilotCommandType::UpdateHeartBeat},
     {"p_deleteHeartBeat"sv, PilotCommandType::DeleteHeartBeat},
     {"p_test"sv, PilotCommandType::Test},
+};
+
+const std::unordered_map<std::string_view, AdminCommandType> adminCommandLUT{
+    {"retryJobs"sv, AdminCommandType::RetryJobs},
+    {"removePilot"sv, AdminCommandType::RemovePilot},
 };
 
 } // namespace
@@ -125,7 +135,7 @@ UserCommand toUserCommand(const json &msg) {
     break;
   case UserCommandType::ResetJobs:
     if (ValidateJsonCommand<ResetJobs>(msg))
-      return OrchCommand<ResetJobs>{msg["match"]};
+      return OrchCommand<ResetJobs>{msg["match"], to_string(msg["task"]), to_string(msg["token"])};
     errorMessage = fmt::format("Invalid command arguments. Required fields are: {}", ResetJobs::requiredFields);
     break;
   case UserCommandType::FindPilots:
@@ -201,6 +211,33 @@ PilotCommand toPilotCommand(const json &msg) {
     break;
   case PilotCommandType::Test:
     return OrchCommand<Test>{};
+  }
+
+  return OrchCommand<InvalidCommand>{errorMessage};
+}
+
+AdminCommand toAdminCommand(const json &msg) {
+  if (!msg.is_object() || !msg.contains("command") || !msg["command"].is_string())
+    return OrchCommand<InvalidCommand>{"Invalid message, missing \"command\" field"};
+
+  auto command = msg["command"].get<std::string_view>();
+  auto cmdTypeP = adminCommandLUT.find(command);
+
+  if (cmdTypeP == end(adminCommandLUT))
+    return OrchCommand<InvalidCommand>{fmt::format("Command {} not supported", command)};
+
+  std::string errorMessage{};
+  switch (cmdTypeP->second) {
+  case AdminCommandType::RetryJobs:
+    if (ValidateJsonCommand<RetryJobs>(msg))
+      return OrchCommand<RetryJobs>{to_string(msg["task"]), to_string(msg["user"])};
+    errorMessage = fmt::format("Invalid command arguments. Required fields are: {}", RetryJobs::requiredFields);
+    break;
+  case AdminCommandType::RemovePilot:
+    if (ValidateJsonCommand<RemovePilot>(msg))
+      return OrchCommand<RemovePilot>{to_string(msg["pilotUuid"]), to_string(msg["user"])};
+    errorMessage = fmt::format("Invalid command arguments. Required fields are: {}", RemovePilot::requiredFields);
+    break;
   }
 
   return OrchCommand<InvalidCommand>{errorMessage};

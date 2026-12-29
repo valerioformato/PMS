@@ -29,6 +29,8 @@ struct Config {
   // std::string front_dbcredentials;
 
   unsigned int listeningPort = 0;
+  // port for admin commands, which need no token: never expose it outside the cluster. 0 means disabled
+  unsigned int adminPort = 0;
 
   unsigned int n_connection_threads = std::thread::hardware_concurrency();
   unsigned int n_IO_threads = 4 * std::thread::hardware_concurrency();
