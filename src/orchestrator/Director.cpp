@@ -201,7 +201,7 @@ Async<ErrorOr<void>> Director::UpdateJobStatus(std::string_view pilotUuid, std::
       .update = update_action,
   });
 
-  co_return {};
+  co_return ErrorOr<void>{};
 }
 
 ErrorOr<std::size_t> Director::DrainJobUpdates() {
@@ -367,7 +367,7 @@ Async<ErrorOr<void>> Director::DeleteHeartBeat(std::string_view pilotUuid) {
                                 stdexec::then([this](const std::string &uuid) { return RetirePilot(uuid); })) |
                 stdexec::continues_on(scheduler));
   CO_TRY(result);
-  co_return {};
+  co_return ErrorOr<void>{};
 }
 
 ErrorOr<void> Director::RetirePilot(std::string_view pilotUuid) {
@@ -434,7 +434,7 @@ Async<ErrorOr<void>> Director::AddTaskDependency(const std::string &task, const 
 
   CO_TRY(result);
 
-  co_return {};
+  co_return ErrorOr<void>{};
 }
 
 Async<ErrorOr<std::string>> Director::CreateTask(const std::string &task) {
@@ -497,7 +497,7 @@ Async<ErrorOr<void>> Director::ClearTask(const std::string &task, bool deleteTas
     m_logger->debug("Task {} deleted", task);
   }
 
-  co_return {};
+  co_return ErrorOr<void>{};
 }
 
 void Director::JobInsert() {
@@ -1156,7 +1156,7 @@ Async<ErrorOr<std::string>> Director::QueryFrontDB(DBCollection collection, cons
 Async<ErrorOr<void>> Director::ResetFailedJobs(std::string_view taskname) {
   auto result = co_await ResetJobsToPending(taskname, {magic_enum::enum_name(JobStatus::Failed)});
   CO_TRY(result);
-  co_return {};
+  co_return ErrorOr<void>{};
 }
 
 Async<ErrorOr<std::size_t>> Director::RetryJobs(std::string_view taskname) {
@@ -1253,7 +1253,7 @@ Async<ErrorOr<void>> Director::RecordAdminAction(const AdminAction &action) {
                                         }) |
                      stdexec::continues_on(scheduler));
   CO_TRY(r);
-  co_return {};
+  co_return ErrorOr<void>{};
 }
 
 } // namespace PMS::Orchestrator

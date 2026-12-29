@@ -27,6 +27,14 @@
 
 ---
 
+## stdexec upgrade
+
+- [x] Checked `v0.11.0` (2026-12-29): stay on `gtc-2026`. There `co_return {};` in a `stdexec::task` means "stopped", and the caller never gets a result; fixed upstream after the tag.
+- [x] Return `ErrorOr<void>{}` instead of `{}` from coroutines, which means the same in every version.
+- [ ] Check the next tag after `v0.11.0`.
+
+---
+
 ## Summary dependency visibility
 
 - [x] Discover task names from backend jobs, retaining the user filter and existing cached status counters.

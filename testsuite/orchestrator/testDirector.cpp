@@ -621,6 +621,23 @@ SCENARIO("Director: pilot deletion persists queued job updates before retiring t
   REQUIRE(operations == std::vector<std::string>{"flush", "find", "delete"});
 }
 
+SCENARIO("Director: UpdateJobStatus returns a result for every status a pilot reports", "[Director]") {
+  Fixture f;
+  auto director = f.make_director();
+  director.m_activePilots.emplace("pilot-1", Director::PilotInfo{.uuid = "pilot-1", .tasks = {"task-1"}, .tags = {}});
+
+  // Without a result the pilot gets no answer, and keeps sending the same update
+  for (const auto status :
+       {JobStatus::InboundTransfer, JobStatus::Running, JobStatus::OutboundTransfer, JobStatus::Done, JobStatus::Error,
+        JobStatus::InboundTransferError, JobStatus::OutboundTransferError}) {
+    INFO(magic_enum::enum_name(status));
+    auto result = run_async(director.UpdateJobStatus("pilot-1", "job-1", "task-1", status));
+    REQUIRE(result.has_value());
+    REQUIRE(std::get<0>(result.value()).has_value());
+  }
+  REQUIRE(director.m_jobUpdateRequests.size() == 7);
+}
+
 SCENARIO("Director: queued nonterminal status cannot revive a retired job", "[Director]") {
   Fixture f;
   auto director = f.make_director();
