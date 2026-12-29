@@ -226,6 +226,9 @@ SCENARIO("Server accepts admin commands on the admin port only", "[Server][Admin
 
     THEN("anything else is refused") {
       REQUIRE(server.post(2, "/admin", "not json").status == 400);
+      REQUIRE(server.post(2, "/admin", R"({"command": "retryJobs", "task": "t1"})").status == 400);
+      REQUIRE(server.post(2, "/admin", R"({"command": "retryJobs", "task": {"$ne": ""}, "user": "anna"})").status ==
+              400);
       REQUIRE(server.post(2, "/other", retry).status == 404);
       REQUIRE(get(server.admin_port(), "/admin").status == 404);
     }

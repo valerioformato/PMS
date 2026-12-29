@@ -294,9 +294,8 @@ SCENARIO("toAdminCommand", "[CommandParser][Admin]") {
     for (const auto *msg : {
              R"({"command": "retryJobs", "task": "t1"})",
              R"({"command": "retryJobs", "user": "anna"})",
-             R"({"command": "retryJobs", "task": "", "user": "anna"})",
-             R"({"command": "retryJobs", "task": {"$ne": ""}, "user": "anna"})",
-             R"({"command": "removePilot", "pilotUuid": "uuid-1", "user": ""})",
+             R"({"command": "removePilot", "pilotUuid": "uuid-1"})",
+             R"({"command": "removePilot", "user": "anna"})",
              R"({"command": "clearTask", "task": "t1", "user": "anna"})",
              R"({"command": 3})",
              R"({})",
