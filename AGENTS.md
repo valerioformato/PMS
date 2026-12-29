@@ -88,3 +88,4 @@ The `src/common/` directory holds shared headers only (no library target): `Asyn
 - **[x]** CTest CI integration: CI runs all Catch2-discovered cases and executable smoke tests; opt-in Catch2 skips use exit code 4
 - **[x]** RC10 dead-pilot cleanup: keep the pilot heartbeat alive until job updates drain; retire pilots by marking all active jobs Error before deleting the heartbeat; reconcile orphaned active jobs periodically; guard status writes against late updates and add MongoDB cleanup indexes and regression tests
 - **[x]** Lost job updates: pilot retries updates until answered (`JobUpdateSender`); `DBSync` persists its last successful sync time in the backend DB and resumes from it; the server reuses its listening address after a crash
+- **[x]** Admin commands for `pms-monitor`: optional HTTP admin port (`adminPort`, off by default, never exposed outside the cluster) with `retryJobs` and `removePilot`; every action is kept in the backend DB (`adminActions`)

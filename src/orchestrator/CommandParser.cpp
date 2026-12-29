@@ -1,4 +1,5 @@
 // c++ headers
+#include <algorithm>
 #include <ranges>
 #include <unordered_map>
 
@@ -204,6 +205,33 @@ PilotCommand toPilotCommand(const json &msg) {
   }
 
   return OrchCommand<InvalidCommand>{errorMessage};
+}
+
+AdminCommand toAdminCommand(const json &msg) {
+  auto has_text = [&msg](std::string_view field) {
+    return msg.contains(field) && msg[field].is_string() && !msg[field].get_ref<const std::string &>().empty();
+  };
+
+  if (!msg.is_object() || !has_text("command"))
+    return OrchCommand<InvalidCommand>{"Invalid message. No \"command\" found in message"};
+
+  const auto command = msg["command"].get<std::string_view>();
+
+  if (command == "retryJobs"sv) {
+    if (std::ranges::all_of(RetryJobs::requiredFields, has_text))
+      return OrchCommand<RetryJobs>{to_string(msg["task"]), to_string(msg["user"])};
+    return OrchCommand<InvalidCommand>{
+        fmt::format("Invalid command arguments. Required fields are: {}", RetryJobs::requiredFields)};
+  }
+
+  if (command == "removePilot"sv) {
+    if (std::ranges::all_of(RemovePilot::requiredFields, has_text))
+      return OrchCommand<RemovePilot>{to_string(msg["pilotUuid"]), to_string(msg["user"])};
+    return OrchCommand<InvalidCommand>{
+        fmt::format("Invalid command arguments. Required fields are: {}", RemovePilot::requiredFields)};
+  }
+
+  return OrchCommand<InvalidCommand>{fmt::format("Command not recognized: {}", command)};
 }
 
 } // namespace PMS::Orchestrator::CommandParser

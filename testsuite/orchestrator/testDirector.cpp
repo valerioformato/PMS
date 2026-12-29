@@ -1203,4 +1203,150 @@ SCENARIO("Director: QueryFrontDB — Pilots collection", "[Director]") {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Admin actions
+// ---------------------------------------------------------------------------
+
+SCENARIO("Director: RetryJobs", "[Director][Admin]") {
+  Fixture f;
+  auto director = f.make_director();
+
+  GIVEN("a task with failed jobs") {
+    director.m_tasks["myTask"].name = "myTask";
+    std::vector<Queries::Query> front;
+    std::vector<Queries::Query> back;
+    ALLOW_CALL(*f.frontMock, RunQuery(trompeloeil::_))
+        .LR_SIDE_EFFECT(front.push_back(_1))
+        .RETURN(json{{"matched_count", 4}, {"modified_count", 4}});
+    ALLOW_CALL(*f.backMock, RunQuery(trompeloeil::_))
+        .WITH(std::holds_alternative<Queries::Update>(_1))
+        .LR_SIDE_EFFECT(back.push_back(_1))
+        .RETURN(json{{"matched_count", 3}, {"modified_count", 3}});
+    ALLOW_CALL(*f.backMock, RunQuery(trompeloeil::_))
+        .WITH(std::holds_alternative<Queries::Count>(_1))
+        .RETURN(json{{"count", 1}});
+
+    auto [result] = run_async(director.RetryJobs("myTask")).value();
+
+    THEN("the jobs that ended badly are pending again in both DBs, with all their retries") {
+      REQUIRE(result.has_value());
+      REQUIRE(result.value() == 4);
+      REQUIRE(front.size() == 1);
+      REQUIRE(back.size() == 1);
+      for (const auto &query : {front[0], back[0]}) {
+        const auto &update = std::get<Queries::Update>(query);
+        REQUIRE(update.collection == "jobs");
+        REQUIRE(update.options.limit == 0);
+        REQUIRE(update.match.size() == 2);
+        REQUIRE(update.match[0].key == "task");
+        REQUIRE(update.match[0].value == "myTask");
+        REQUIRE(update.match[1].key == "status");
+        REQUIRE(update.match[1].op == Queries::ComparisonOp::IN);
+        REQUIRE(update.match[1].value ==
+                json::array({"Failed", "Error", "InboundTransferError", "OutboundTransferError"}));
+        REQUIRE(update.update[0] == Queries::Updates{{"status", "Pending"}}[0]);
+        REQUIRE(update.update[1] == Queries::Updates{{"retries", 0}}[0]);
+      }
+    }
+    THEN("only the front DB gets a new lastUpdate, for the next sync") {
+      const auto has_last_update = [](const Queries::Query &query) {
+        return std::ranges::any_of(std::get<Queries::Update>(query).update,
+                                   [](const auto &action) { return action.key == "lastUpdate"; });
+      };
+      REQUIRE(has_last_update(front[0]));
+      REQUIRE_FALSE(has_last_update(back[0]));
+    }
+    THEN("the job counts of the task are up to date") { REQUIRE(director.m_tasks["myTask"].totJobs == 10); }
+  }
+
+  GIVEN("a task that does not exist") {
+    THEN("no DB is touched") {
+      auto [result] = run_async(director.RetryJobs("other")).value();
+      REQUIRE_FALSE(result.has_value());
+      REQUIRE_FALSE(director.m_tasks.contains("other"));
+    }
+  }
+
+  GIVEN("a DB that cannot be written") {
+    director.m_tasks["myTask"].name = "myTask";
+    ALLOW_CALL(*f.frontMock, RunQuery(trompeloeil::_)).RETURN(make_error(std::errc::io_error, "DB error"));
+    ALLOW_CALL(*f.backMock, RunQuery(trompeloeil::_)).RETURN(json{{"matched_count", 3}, {"modified_count", 3}});
+    THEN("the error is returned") {
+      auto [result] = run_async(director.RetryJobs("myTask")).value();
+      REQUIRE_FALSE(result.has_value());
+    }
+  }
+}
+
+SCENARIO("Director: RemoveSilentPilot", "[Director][Admin]") {
+  using namespace std::chrono_literals;
+  Fixture f;
+  auto director = f.make_director();
+  const auto pilot_seen = [](std::chrono::system_clock::duration ago) {
+    return json::array({{{"uuid", "pilot-1"},
+                         {"lastHeartBeat", PMS::Utils::ToMillisSinceEpoch(std::chrono::system_clock::now() - ago)}}});
+  };
+
+  GIVEN("a pilot that has been silent for a while") {
+    REQUIRE_CALL(*f.frontMock, RunQuery(trompeloeil::_))
+        .WITH(std::holds_alternative<Queries::Find>(_1) && std::get<Queries::Find>(_1).collection == "pilots")
+        .LR_RETURN(pilot_seen(4min));
+    REQUIRE_CALL(*f.frontMock, RunQuery(trompeloeil::_))
+        .WITH(std::holds_alternative<Queries::Find>(_1) && std::get<Queries::Find>(_1).collection == "jobs")
+        .RETURN(json::array({{{"hash", "job-1"}}}));
+    REQUIRE_CALL(*f.frontMock, RunQuery(trompeloeil::_))
+        .WITH(std::holds_alternative<Queries::Update>(_1) && std::get<Queries::Update>(_1).collection == "jobs")
+        .RETURN(json{{"modified_count", 1}});
+    REQUIRE_CALL(*f.frontMock, RunQuery(trompeloeil::_))
+        .WITH(std::holds_alternative<Queries::Delete>(_1) && std::get<Queries::Delete>(_1).collection == "pilots")
+        .RETURN(json{{"deleted_count", 1}});
+
+    THEN("its job is released and the pilot removed") {
+      auto [result] = run_async(director.RemoveSilentPilot("pilot-1")).value();
+      REQUIRE(result.has_value());
+    }
+  }
+
+  GIVEN("a pilot with a recent heartbeat") {
+    REQUIRE_CALL(*f.frontMock, RunQuery(trompeloeil::_))
+        .WITH(std::holds_alternative<Queries::Find>(_1))
+        .LR_RETURN(pilot_seen(1min));
+    THEN("it is left alone") {
+      auto [result] = run_async(director.RemoveSilentPilot("pilot-1")).value();
+      REQUIRE_FALSE(result.has_value());
+    }
+  }
+
+  GIVEN("a pilot that is not registered") {
+    REQUIRE_CALL(*f.frontMock, RunQuery(trompeloeil::_))
+        .WITH(std::holds_alternative<Queries::Find>(_1))
+        .RETURN(json::array());
+    THEN("nothing is removed") {
+      auto [result] = run_async(director.RemoveSilentPilot("pilot-1")).value();
+      REQUIRE_FALSE(result.has_value());
+    }
+  }
+}
+
+SCENARIO("Director: RecordAdminAction", "[Director][Admin]") {
+  Fixture f;
+  auto director = f.make_director();
+  json saved;
+  REQUIRE_CALL(*f.backMock, RunQuery(trompeloeil::_))
+      .WITH(std::holds_alternative<Queries::Insert>(_1) && std::get<Queries::Insert>(_1).collection == "adminActions")
+      .LR_SIDE_EFFECT(saved = std::get<Queries::Insert>(_1).documents.at(0))
+      .RETURN(json{});
+
+  auto [result] =
+      run_async(director.RecordAdminAction(
+                    {.user = "anna", .action = "retryJobs", .target = "t1", .succeeded = true, .result = "ok"}))
+          .value();
+
+  REQUIRE(result.has_value());
+  REQUIRE(saved["time"].get<uint64_t>() > 0);
+  saved.erase("time");
+  REQUIRE(saved ==
+          json{{"user", "anna"}, {"action", "retryJobs"}, {"target", "t1"}, {"succeeded", true}, {"result", "ok"}});
+}
+
 } // namespace PMS::Tests::Orchestrator

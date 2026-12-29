@@ -56,6 +56,20 @@ public:
 
   virtual OperationResult ValidateTaskToken(std::string_view task, std::string_view token) const = 0;
   virtual Async<ErrorOr<void>> ResetFailedJobs(std::string_view taskname) = 0;
+
+  // Put back in the queue all jobs of a task that ended badly, with no retries used. Returns how many
+  virtual Async<ErrorOr<std::size_t>> RetryJobs(std::string_view taskname) = 0;
+  // Remove a pilot that stopped sending heartbeats. Refuses if the pilot is alive
+  virtual Async<ErrorOr<void>> RemoveSilentPilot(std::string_view pilotUuid) = 0;
+
+  struct AdminAction {
+    std::string user;
+    std::string action;
+    std::string target;
+    bool succeeded;
+    std::string result;
+  };
+  virtual Async<ErrorOr<void>> RecordAdminAction(const AdminAction &action) = 0;
 };
 
 } // namespace PMS::Orchestrator

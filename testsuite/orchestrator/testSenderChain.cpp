@@ -62,6 +62,9 @@ public:
     co_return ErrorOr<std::string>{std::string{R"({"result":[]})"}};
   }
   Async<ErrorOr<void>> ResetFailedJobs(std::string_view) override { co_return ErrorOr<void>{}; }
+  Async<ErrorOr<std::size_t>> RetryJobs(std::string_view) override { co_return std::size_t{0}; }
+  Async<ErrorOr<void>> RemoveSilentPilot(std::string_view) override { co_return ErrorOr<void>{}; }
+  Async<ErrorOr<void>> RecordAdminAction(const AdminAction &) override { co_return ErrorOr<void>{}; }
 };
 
 // ---------------------------------------------------------------------------

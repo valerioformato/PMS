@@ -212,6 +212,54 @@ PMS::Async<std::string> Server::HandleCommand(PilotCommand &&command) const {
       command);
 }
 
+PMS::Async<Server::AdminReply> Server::HandleCommand(AdminCommand &&command) const {
+  auto record = [this](IDirector::AdminAction action) -> PMS::Async<AdminReply> {
+    // NOTE: the action already happened, so failing to record it doesn't change the reply
+    if (auto recorded = co_await m_director->RecordAdminAction(action); !recorded)
+      m_logger->error("Failed to record admin action: {}", recorded.error().Message());
+    co_return AdminReply{action.succeeded, action.result};
+  };
+
+  co_return co_await std::visit(PMS::Utils::overloaded{
+                                    // Put failed jobs back in the queue
+                                    [this, &record](const OrchCommand<RetryJobs> &acmd) -> PMS::Async<AdminReply> {
+                                      auto result = co_await m_director->RetryJobs(acmd.cmd.task);
+                                      // NOTE: build the action before co_await. GCC evaluates both sides of "?:" inside
+                                      // a co_await expression
+                                      IDirector::AdminAction action{.user = acmd.cmd.user,
+                                                                    .action = "retryJobs",
+                                                                    .target = acmd.cmd.task,
+                                                                    .succeeded = result.has_value(),
+                                                                    .result = {}};
+                                      if (result)
+                                        action.result = fmt::format("{} jobs back in the queue", result.value());
+                                      else
+                                        action.result = result.error().Message();
+                                      co_return co_await record(std::move(action));
+                                    },
+                                    // Remove a pilot that doesn't answer anymore
+                                    [this, &record](const OrchCommand<RemovePilot> &acmd) -> PMS::Async<AdminReply> {
+                                      auto result = co_await m_director->RemoveSilentPilot(acmd.cmd.uuid);
+                                      IDirector::AdminAction action{
+                                          .user = acmd.cmd.user,
+                                          .action = "removePilot",
+                                          // whoever knows the full uuid can act as the pilot, so don't keep it
+                                          .target = acmd.cmd.uuid.substr(0, 8),
+                                          .succeeded = result.has_value(),
+                                          .result = "Pilot removed",
+                                      };
+                                      if (!result)
+                                        action.result = result.error().Message();
+                                      co_return co_await record(std::move(action));
+                                    },
+                                    // Handle errors
+                                    [](const OrchCommand<InvalidCommand> &acmd) -> PMS::Async<AdminReply> {
+                                      co_return AdminReply{false, acmd.cmd.errorMessage};
+                                    },
+                                },
+                                command);
+}
+
 PMS::Async<std::string> Server::MakeUserReplySender(std::string payload) {
   m_logger->trace("[{:X}] Received message {}", std::hash<std::thread::id>{}(std::this_thread::get_id()), payload);
   try {
@@ -245,6 +293,18 @@ PMS::Async<std::string> Server::MakePilotReplySender(std::string payload) {
   }
 }
 
+PMS::Async<Server::AdminReply> Server::MakeAdminReplySender(std::string payload) {
+  try {
+    auto parsed = json::parse(payload, nullptr, false);
+    if (parsed.is_discarded())
+      throw std::runtime_error("JSON parse error");
+    co_return co_await HandleCommand(CommandParser::toAdminCommand(parsed));
+  } catch (const std::exception &e) {
+    m_logger->error("Error handling admin message: {}", e.what());
+    co_return AdminReply{false, fmt::format("Invalid message: {}", e.what())};
+  }
+}
+
 void Server::message_handler(websocketpp::connection_hdl hdl, WSserver::message_ptr msg) {
   auto payload = std::string{msg->get_payload()};
 
@@ -271,7 +331,7 @@ void Server::pilot_handler(websocketpp::connection_hdl hdl, WSserver::message_pt
                   })));
 }
 
-void Server::http_handler(WSserver &endpoint, websocketpp::connection_hdl hdl) {
+void Server::health_handler(WSserver &endpoint, websocketpp::connection_hdl hdl) {
   try {
     auto connection = endpoint.get_con_from_hdl(hdl);
     if (connection->get_resource() == "/healthz") {
@@ -286,7 +346,35 @@ void Server::http_handler(WSserver &endpoint, websocketpp::connection_hdl hdl) {
   }
 }
 
-void Server::SetupEndpoint(WSserver &endpoint, unsigned int port) {
+void Server::admin_handler(websocketpp::connection_hdl hdl) {
+  auto connection = m_admin_endpoint.get_con_from_hdl(hdl);
+  if (connection->get_resource() != "/admin" || connection->get_request().get_method() != "POST") {
+    connection->set_status(websocketpp::http::status_code::not_found);
+    return;
+  }
+
+  // The reply is sent once the command is done
+  connection->defer_http_response();
+  exec::start_detached(stdexec::on(
+      m_compute_pool.get_scheduler(),
+      MakeAdminReplySender(connection->get_request_body()) | stdexec::then([this, connection](AdminReply reply) {
+        // NOTE: only the thread of the endpoint touches the connection
+        boost::asio::post(m_admin_endpoint.get_io_context(), [this, connection, reply = std::move(reply)] {
+          try {
+            connection->set_status(reply.succeeded ? websocketpp::http::status_code::ok
+                                                   : websocketpp::http::status_code::bad_request);
+            connection->append_header("Content-Type", "application/json");
+            connection->set_body(json{{"succeeded", reply.succeeded}, {"message", reply.message}}.dump());
+            connection->send_http_response();
+          } catch (const std::exception &e) {
+            // e.g. the client is gone. Must not reach the endpoint, or it stops
+            m_logger->error("Error sending admin reply: {}", e.what());
+          }
+        });
+      })));
+}
+
+void Server::SetupEndpoint(WSserver &endpoint, unsigned int port, websocketpp::http_handler http_handler) {
 
 #ifdef DEBUG_WEBSOCKETS
   endpoint.set_error_channels(websocketpp::log::alevel::all);
@@ -297,9 +385,9 @@ void Server::SetupEndpoint(WSserver &endpoint, unsigned int port) {
   endpoint.set_access_channels(websocketpp::log::alevel::none);
 #endif
 
-  auto *endpoint_ptr = &endpoint;
-  endpoint.set_http_handler(
-      [this, endpoint_ptr](websocketpp::connection_hdl hdl) { http_handler(*endpoint_ptr, hdl); });
+  // NOTE: a connection copies the handlers when it's created, and start_accept() below creates the first one. So all
+  // handlers and limits must be set by then
+  endpoint.set_http_handler(std::move(http_handler));
 
   // Initialize Asio
   endpoint.init_asio();
@@ -339,8 +427,16 @@ void Server::Start() {
     pilot_handler(std::forward<decltype(PH1)>(PH1), std::forward<decltype(PH2)>(PH2));
   });
 
-  SetupEndpoint(m_endpoint, m_port);
-  SetupEndpoint(m_pilot_endpoint, m_port + 1);
+  SetupEndpoint(m_endpoint, m_port, [this](websocketpp::connection_hdl hdl) { health_handler(m_endpoint, hdl); });
+  SetupEndpoint(m_pilot_endpoint, m_port + 1,
+                [this](websocketpp::connection_hdl hdl) { health_handler(m_pilot_endpoint, hdl); });
+  if (m_adminPort != 0) {
+    static constexpr std::size_t maxBodySize = 64 * 1024;
+    m_admin_endpoint.set_max_http_body_size(maxBodySize);
+    // plain HTTP only
+    m_admin_endpoint.set_validate_handler([](websocketpp::connection_hdl) { return false; });
+    SetupEndpoint(m_admin_endpoint, m_adminPort, [this](websocketpp::connection_hdl hdl) { admin_handler(hdl); });
+  }
 
   m_isRunning = true;
 
@@ -348,8 +444,14 @@ void Server::Start() {
   std::thread t_endpoint{[this]() { m_endpoint.run(); }};
   std::thread t_pilot_endpoint{[this]() { m_pilot_endpoint.run(); }};
 
+  std::thread t_admin_endpoint;
+  if (m_adminPort != 0)
+    t_admin_endpoint = std::thread{[this]() { m_admin_endpoint.run(); }};
+
   t_endpoint.join();
   t_pilot_endpoint.join();
+  if (t_admin_endpoint.joinable())
+    t_admin_endpoint.join();
 }
 
 void Server::Stop() {
@@ -358,6 +460,10 @@ void Server::Stop() {
   m_endpoint.stop_listening();
   m_pilot_endpoint.stop();
   m_pilot_endpoint.stop_listening();
+  if (m_adminPort != 0) {
+    m_admin_endpoint.stop();
+    m_admin_endpoint.stop_listening();
+  }
   m_isRunning = false;
 }
 

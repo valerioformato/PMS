@@ -77,6 +77,9 @@ public:
 
   OperationResult ValidateTaskToken(std::string_view task, std::string_view token) const override;
   Async<ErrorOr<void>> ResetFailedJobs(std::string_view taskname) override;
+  Async<ErrorOr<std::size_t>> RetryJobs(std::string_view taskname) override;
+  Async<ErrorOr<void>> RemoveSilentPilot(std::string_view pilotUuid) override;
+  Async<ErrorOr<void>> RecordAdminAction(const AdminAction &action) override;
 
 private:
   void JobInsert();
@@ -97,6 +100,7 @@ private:
   ErrorOr<std::size_t> SyncJobsUpdatedSince(time_point time);
 
   ErrorOr<void> UpdateTaskCounts(Orchestrator::Task &task);
+  Async<ErrorOr<std::size_t>> ResetJobsToPending(std::string_view taskname, std::vector<std::string_view> statuses);
 
   unsigned int m_maxJobTransferQuerySize = 1000u;
 

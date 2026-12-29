@@ -27,6 +27,10 @@ Config::Config(std::string_view fileName) {
 
   listeningPort = configJson["listeningPort"].get<unsigned int>();
 
+  if (configJson.contains("adminPort")) {
+    adminPort = configJson["adminPort"].get<unsigned int>();
+  }
+
   if (configJson.contains("nConnectionThreads")) {
     n_connection_threads = configJson["nConnectionThreads"].get<unsigned int>();
   }

@@ -1154,10 +1154,27 @@ Async<ErrorOr<std::string>> Director::QueryFrontDB(DBCollection collection, cons
 }
 
 Async<ErrorOr<void>> Director::ResetFailedJobs(std::string_view taskname) {
+  auto result = co_await ResetJobsToPending(taskname, {magic_enum::enum_name(JobStatus::Failed)});
+  CO_TRY(result);
+  co_return {};
+}
+
+Async<ErrorOr<std::size_t>> Director::RetryJobs(std::string_view taskname) {
+  // NOTE: jobs in Error are also retried without this, but only until they run out of retries
+  co_return co_await ResetJobsToPending(taskname, {magic_enum::enum_name(JobStatus::Failed),
+                                                   magic_enum::enum_name(JobStatus::Error),
+                                                   magic_enum::enum_name(JobStatus::InboundTransferError),
+                                                   magic_enum::enum_name(JobStatus::OutboundTransferError)});
+}
+
+Async<ErrorOr<std::size_t>> Director::ResetJobsToPending(std::string_view taskname,
+                                                         std::vector<std::string_view> statuses) {
+  if (!m_tasks.contains(std::string{taskname}))
+    co_return make_error(std::errc::invalid_argument, fmt::format("Task {} does not exist", taskname));
 
   DB::Queries::Matches matches = {
       {"task", taskname},
-      {"status", magic_enum::enum_name(JobStatus::Failed)},
+      {"status", statuses, DB::Queries::ComparisonOp::IN},
   };
 
   DB::Queries::Updates update_action{
@@ -1165,30 +1182,77 @@ Async<ErrorOr<void>> Director::ResetFailedJobs(std::string_view taskname) {
       {"retries", 0},
   };
 
+  // NOTE: the backend DB can be a minute behind, so a job might have moved on in the frontend DB while it still looks
+  // failed in the backend one. With lastUpdate the next sync corrects that
+  auto front_update_action = update_action;
+  front_update_action.emplace_back("lastUpdate", Utils::CurrentTimeToMillisSinceEpoch());
+
   auto scheduler = co_await stdexec::read_env(stdexec::get_scheduler);
 
   auto [r1, r2] = co_await (
       stdexec::when_all(
-          m_frontDB->RunQuery(m_io_thread_pool.get_scheduler(),
-                              DB::Queries::Update{.collection = "jobs", .match = matches, .update = update_action}),
+          m_frontDB->RunQuery(
+              m_io_thread_pool.get_scheduler(),
+              DB::Queries::Update{.collection = "jobs", .match = matches, .update = front_update_action}),
           m_backDB->RunQuery(m_io_thread_pool.get_scheduler(),
                              DB::Queries::Update{.collection = "jobs", .match = matches, .update = update_action})) |
       stdexec::continues_on(scheduler));
 
   auto front_result = CO_TRY(r1);
-  m_logger->debug("ResetFailedJobs: Found {} documents in front DB to update",
-                  front_result["matched_count"].get<unsigned int>());
-
   auto back_result = CO_TRY(r2);
-  m_logger->debug("ResetFailedJobs: Found {} documents in back DB to update",
-                  back_result["matched_count"].get<unsigned int>());
+  m_logger->debug("Reset jobs of task {} to Pending: {} in front DB, {} in back DB", taskname,
+                  front_result["matched_count"].get<unsigned int>(), back_result["matched_count"].get<unsigned int>());
 
-  m_logger->debug("Reset all failed jobs in taskname {}", taskname);
+  // the task could have been deleted in the meantime
+  if (auto task = m_tasks.find(std::string{taskname}); task != end(m_tasks)) {
+    auto tc_r = UpdateTaskCounts(task->second);
+    CO_TRY(tc_r);
+  }
 
-  std::string s_taskname{taskname};
-  auto tc_r = UpdateTaskCounts(m_tasks.at(s_taskname));
-  CO_TRY(tc_r);
+  co_return front_result["matched_count"].get<std::size_t>();
+}
 
+Async<ErrorOr<void>> Director::RemoveSilentPilot(std::string_view pilotUuid) {
+  // NOTE: pilots send a heartbeat every 15 seconds, and we write them to the DB every minute
+  static constexpr auto silentAfter = std::chrono::minutes(3);
+
+  auto scheduler = co_await stdexec::read_env(stdexec::get_scheduler);
+  auto r = co_await (m_frontDB->RunQuery(m_io_thread_pool.get_scheduler(),
+                                         DB::Queries::Find{
+                                             .collection = "pilots",
+                                             .options{.limit = 1},
+                                             .match = {{"uuid", pilotUuid}},
+                                         }) |
+                     stdexec::continues_on(scheduler));
+  auto pilots = CO_TRY(r);
+  if (pilots.empty())
+    co_return make_error(std::errc::invalid_argument, "This pilot is not registered (anymore)");
+
+  const auto last_heartbeat = Utils::FromMillisSinceEpoch(pilots[0].value("lastHeartBeat", uint64_t{0}));
+  if (last_heartbeat > std::chrono::system_clock::now() - silentAfter)
+    co_return make_error(std::errc::operation_not_permitted, "This pilot is alive");
+
+  co_return co_await DeleteHeartBeat(pilotUuid);
+}
+
+Async<ErrorOr<void>> Director::RecordAdminAction(const AdminAction &action) {
+  m_logger->info("Admin action by {}: {} {} -> {}", action.user, action.action, action.target, action.result);
+
+  auto scheduler = co_await stdexec::read_env(stdexec::get_scheduler);
+  auto r = co_await (m_backDB->RunQuery(m_io_thread_pool.get_scheduler(),
+                                        DB::Queries::Insert{
+                                            .collection = "adminActions",
+                                            .documents = {json{
+                                                {"time", Utils::CurrentTimeToMillisSinceEpoch()},
+                                                {"user", action.user},
+                                                {"action", action.action},
+                                                {"target", action.target},
+                                                {"succeeded", action.succeeded},
+                                                {"result", action.result},
+                                            }},
+                                        }) |
+                     stdexec::continues_on(scheduler));
+  CO_TRY(r);
   co_return {};
 }
 

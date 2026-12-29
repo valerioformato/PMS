@@ -270,4 +270,40 @@ SCENARIO("toPilotCommand: valid pilot commands", "[Server][CommandParsing]") {
   }
 }
 
+SCENARIO("toAdminCommand", "[CommandParser][Admin]") {
+  GIVEN("valid messages") {
+    auto retry = toAdminCommand(json::parse(R"({"command": "retryJobs", "task": "t1", "user": "anna"})"));
+    REQUIRE(std::holds_alternative<OrchCommand<RetryJobs>>(retry));
+    REQUIRE(std::get<OrchCommand<RetryJobs>>(retry).cmd.task == "t1");
+    REQUIRE(std::get<OrchCommand<RetryJobs>>(retry).cmd.user == "anna");
+
+    auto remove = toAdminCommand(json::parse(R"({"command": "removePilot", "pilotUuid": "uuid-1", "user": "anna"})"));
+    REQUIRE(std::holds_alternative<OrchCommand<RemovePilot>>(remove));
+    REQUIRE(std::get<OrchCommand<RemovePilot>>(remove).cmd.uuid == "uuid-1");
+  }
+
+  GIVEN("messages with something missing or wrong") {
+    for (const auto *msg : {
+             R"({"command": "retryJobs", "task": "t1"})",
+             R"({"command": "retryJobs", "user": "anna"})",
+             R"({"command": "retryJobs", "task": "", "user": "anna"})",
+             R"({"command": "retryJobs", "task": {"$ne": ""}, "user": "anna"})",
+             R"({"command": "removePilot", "pilotUuid": "uuid-1", "user": ""})",
+             R"({"command": "clearTask", "task": "t1", "user": "anna"})",
+             R"({"command": 3})",
+             R"({})",
+             R"([])",
+         }) {
+      INFO(msg);
+      REQUIRE(std::holds_alternative<OrchCommand<InvalidCommand>>(toAdminCommand(json::parse(msg))));
+    }
+  }
+
+  GIVEN("an admin command sent as a user or a pilot") {
+    auto msg = json::parse(R"({"command": "retryJobs", "task": "t1", "user": "anna"})");
+    REQUIRE(std::holds_alternative<OrchCommand<InvalidCommand>>(toUserCommand(msg)));
+    REQUIRE(std::holds_alternative<OrchCommand<InvalidCommand>>(toPilotCommand(msg)));
+  }
+}
+
 } // namespace PMS::Tests::Orchestrator

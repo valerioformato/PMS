@@ -53,6 +53,10 @@ public:
   ErrorOr<std::string> query_front_db_result{std::string{R"({"result":[]})"}};
   ErrorOr<std::string> summary_result{std::string{"[]"}};
   ErrorOr<void> reset_failed_jobs_result{};
+  ErrorOr<std::size_t> retry_jobs_result{std::size_t{3}};
+  ErrorOr<void> remove_pilot_result{};
+  ErrorOr<void> record_result{};
+  std::vector<AdminAction> recorded;
   OperationResult add_new_job_result = OperationResult::Success;
   ErrorOr<void> update_heartbeat_result{};
 
@@ -95,6 +99,15 @@ public:
   }
 
   Async<ErrorOr<void>> ResetFailedJobs(std::string_view) override { co_return reset_failed_jobs_result; }
+
+  Async<ErrorOr<std::size_t>> RetryJobs(std::string_view) override { co_return retry_jobs_result; }
+
+  Async<ErrorOr<void>> RemoveSilentPilot(std::string_view) override { co_return remove_pilot_result; }
+
+  Async<ErrorOr<void>> RecordAdminAction(const AdminAction &action) override {
+    recorded.push_back(action);
+    co_return record_result;
+  }
 };
 
 // ---------------------------------------------------------------------------
@@ -104,6 +117,7 @@ public:
 class ServerProxy : public Server {
 public:
   explicit ServerProxy(std::shared_ptr<IDirector> d) : Server(std::move(d)) {}
+  using Server::AdminReply;
   using Server::HandleCommand;
   using Server::ValidateTaskToken;
 };
@@ -479,6 +493,86 @@ SCENARIO("HandleCommand: Test", "[Server][HandleCommand]") {
     auto reply = run_pilot(server, OrchCommand<Test>{});
     THEN("the reply is 'ok'") { REQUIRE(reply == "ok"); }
   }
+}
+
+// ---------------------------------------------------------------------------
+// Admin commands
+// ---------------------------------------------------------------------------
+
+namespace {
+ServerProxy::AdminReply run_admin(ServerProxy &server, AdminCommand cmd) {
+  auto result = stdexec::sync_wait(stdexec::on(g_pool.get_scheduler(), server.HandleCommand(std::move(cmd))));
+  REQUIRE(result.has_value());
+  return std::get<0>(result.value());
+}
+} // namespace
+
+SCENARIO("HandleCommand: RetryJobs", "[Server][HandleCommand][Admin]") {
+  auto mock = std::make_shared<MockDirector>();
+  ServerProxy server{mock};
+  const OrchCommand<RetryJobs> command{{.task = "myTask", .user = "anna"}};
+
+  WHEN("the director resets the jobs") {
+    auto reply = run_admin(server, command);
+    THEN("the reply says how many, and who asked for it is recorded") {
+      REQUIRE(reply.succeeded);
+      REQUIRE(reply.message == "3 jobs back in the queue");
+      REQUIRE(mock->recorded.size() == 1);
+      REQUIRE(mock->recorded[0].user == "anna");
+      REQUIRE(mock->recorded[0].action == "retryJobs");
+      REQUIRE(mock->recorded[0].target == "myTask");
+      REQUIRE(mock->recorded[0].succeeded);
+    }
+  }
+
+  WHEN("the director fails") {
+    mock->retry_jobs_result = make_error(std::errc::io_error, "DB down");
+    auto reply = run_admin(server, command);
+    THEN("the reply is a failure, and it is recorded as one") {
+      REQUIRE_FALSE(reply.succeeded);
+      REQUIRE(reply.message.find("DB down") != std::string::npos);
+      REQUIRE(mock->recorded.size() == 1);
+      REQUIRE_FALSE(mock->recorded[0].succeeded);
+    }
+  }
+
+  WHEN("the action cannot be recorded") {
+    mock->record_result = make_error(std::errc::io_error, "DB down");
+    auto reply = run_admin(server, command);
+    THEN("the reply still tells that the jobs were reset") { REQUIRE(reply.succeeded); }
+  }
+}
+
+SCENARIO("HandleCommand: RemovePilot", "[Server][HandleCommand][Admin]") {
+  auto mock = std::make_shared<MockDirector>();
+  ServerProxy server{mock};
+  const OrchCommand<RemovePilot> command{{.uuid = "12345678-1234-1234-1234-123456789abc", .user = "anna"}};
+
+  WHEN("the director removes the pilot") {
+    auto reply = run_admin(server, command);
+    THEN("only the start of the uuid is recorded") {
+      REQUIRE(reply.succeeded);
+      REQUIRE(mock->recorded.size() == 1);
+      REQUIRE(mock->recorded[0].action == "removePilot");
+      REQUIRE(mock->recorded[0].target == "12345678");
+    }
+  }
+
+  WHEN("the pilot is alive") {
+    mock->remove_pilot_result = make_error(std::errc::operation_not_permitted, "This pilot is alive");
+    auto reply = run_admin(server, command);
+    THEN("the reply is a failure") { REQUIRE_FALSE(reply.succeeded); }
+  }
+}
+
+SCENARIO("HandleCommand: InvalidCommand (admin)", "[Server][HandleCommand][Admin]") {
+  auto mock = std::make_shared<MockDirector>();
+  ServerProxy server{mock};
+
+  auto reply = run_admin(server, OrchCommand<InvalidCommand>{{.errorMessage = "bad admin cmd"}});
+  REQUIRE_FALSE(reply.succeeded);
+  REQUIRE(reply.message == "bad admin cmd");
+  REQUIRE(mock->recorded.empty());
 }
 
 } // namespace PMS::Tests::Orchestrator
