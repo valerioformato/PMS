@@ -150,7 +150,7 @@ void Worker::MainLoop(std::stop_token stoken, HeartBeat &heartbeat) {
       } else {
         spdlog::warn("No connection to server. Waiting...");
         m_workerState = State::WAIT;
-        Utils::SleepFor(std::chrono::seconds(10), stoken);
+        Utils::InterruptibleSleepFor(std::chrono::seconds(10), stoken);
         continue;
       }
     }
@@ -349,7 +349,7 @@ void Worker::MainLoop(std::stop_token stoken, HeartBeat &heartbeat) {
 
       JobStatus nextJobStatus;
       if (outcome == JobOutcome::Interrupted) {
-        spdlog::warn("Worker: Requested termination. Marking job as failed...");
+        spdlog::warn("Worker: Requested termination. Marking job as Error...");
         nextJobStatus = JobStatus::Error;
       } else if (procError || jobProcess.exit_code()) {
         spdlog::error("Worker: Job exited with an error. Dumping stderr:");
@@ -394,7 +394,7 @@ void Worker::MainLoop(std::stop_token stoken, HeartBeat &heartbeat) {
       }
 
     } else if (!stoken.stop_requested()) {
-      Utils::SleepFor(sleepTime, stoken);
+      Utils::InterruptibleSleepFor(sleepTime, stoken);
 
       auto delta = std::chrono::system_clock::now() - lastJobFinished;
       if (delta > maxWaitTime) {

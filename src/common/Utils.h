@@ -94,7 +94,7 @@ template <class... Ts> overloaded(Ts...) -> overloaded<Ts...>;
 
 // Like std::this_thread::sleep_for, but returns at once on a stop request
 template <class Rep, class Period>
-void SleepFor(std::chrono::duration<Rep, Period> duration, const std::stop_token &stoken) {
+void InterruptibleSleepFor(std::chrono::duration<Rep, Period> duration, const std::stop_token &stoken) {
   std::mutex mutex;
   std::unique_lock lock{mutex};
   std::condition_variable_any{}.wait_for(lock, stoken, duration, [] { return false; });

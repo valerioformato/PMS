@@ -45,7 +45,7 @@ Async<void> HeartBeat::updateHB(std::stop_token stop_token) {
       break;
     }
 
-    Utils::SleepFor(coolDown, stop_token);
+    Utils::InterruptibleSleepFor(coolDown, stop_token);
   }
 
   m_alive.store(false);
