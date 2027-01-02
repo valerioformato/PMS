@@ -5,6 +5,7 @@
 #include <spdlog/spdlog.h>
 
 // our headers
+#include "common/Utils.h"
 #include "pilot/HeartBeat.h"
 
 using json = nlohmann::json;
@@ -44,7 +45,7 @@ Async<void> HeartBeat::updateHB(std::stop_token stop_token) {
       break;
     }
 
-    std::this_thread::sleep_for(coolDown);
+    Utils::InterruptibleSleepFor(coolDown, stop_token);
   }
 
   m_alive.store(false);

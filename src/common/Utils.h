@@ -7,6 +7,9 @@
 
 #include <charconv>
 #include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <stop_token>
 #include <string_view>
 #include <type_traits>
 
@@ -88,6 +91,14 @@ template <class Enum> constexpr std::underlying_type_t<Enum> to_underlying(Enum 
 namespace PMS::Utils {
 template <class... Ts> struct overloaded : Ts... { using Ts::operator()...; };
 template <class... Ts> overloaded(Ts...) -> overloaded<Ts...>;
+
+// Like std::this_thread::sleep_for, but returns at once on a stop request
+template <class Rep, class Period>
+void InterruptibleSleepFor(std::chrono::duration<Rep, Period> duration, const std::stop_token &stoken) {
+  std::mutex mutex;
+  std::unique_lock lock{mutex};
+  std::condition_variable_any{}.wait_for(lock, stoken, duration, [] { return false; });
+}
 
 // NOTE: the DBs store times as milliseconds since epoch. Use these two only when reading from or writing to a DB
 inline uint64_t ToMillisSinceEpoch(std::chrono::system_clock::time_point time) {

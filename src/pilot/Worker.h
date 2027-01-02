@@ -12,18 +12,6 @@
 #include <utility>
 
 // external headers
-#include <boost/version.hpp>
-#if BOOST_VERSION < 108800
-#include <boost/process.hpp>
-namespace bp = boost::process;
-#else
-#include <boost/process/v1/child.hpp>
-#include <boost/process/v1/io.hpp>
-#include <boost/process/v1/pipe.hpp>
-#include <boost/process/v1/search_path.hpp>
-#include <boost/process/v1/start_dir.hpp>
-namespace bp = boost::process::v1;
-#endif
 #include <boost/uuid/uuid.hpp>
 #include <nlohmann/json.hpp>
 
@@ -50,7 +38,9 @@ public:
 
   ErrorOr<void> Register(const Info &);
 
+  // Returns when the pilot has finished, or after Kill()
   void Start();
+  // Asks the pilot to stop. Doesn't wait: a running job is terminated, reported and Start() returns
   void Kill();
 
   void SetMaxJobs(unsigned int maxJobs) { m_maxJobs = maxJobs; }
@@ -74,13 +64,14 @@ private:
 
   JobUpdateSender m_jobUpdates{[this](std::string_view message) { return m_wsConnection->SyncSend(message); },
                                [this]() { m_stop_source.request_stop(); }};
+  // NOTE: updates have their own stop request, because the last ones come after the worker was asked to stop
+  std::stop_source m_updatesStopSource;
   std::thread m_jobUpdateThread;
   void SendJobUpdates(std::stop_token stoken);
 
   unsigned long int m_maxJobs = std::numeric_limits<unsigned long int>::max();
   std::chrono::seconds m_maxTime = std::chrono::seconds::max();
 
-  bp::child m_jobProcess;
   boost::uuids::uuid m_uuid{};
 
   void MainLoop(std::stop_token stoken, HeartBeat &heartbeat);

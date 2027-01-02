@@ -21,7 +21,8 @@
 - [x] Pilot: `JobUpdateSender` drops an update only after the orchestrator has answered; it retries every 5 s, and for up to 5 minutes once the pilot is stopping.
 - [x] Orchestrator: `DBSync` keeps the time of the last successful sync in the backend DB (`orchestrator` collection), moves it only on success and continues from there after a restart. Without a saved time it compares all jobs once.
 - [x] Orchestrator: reuse the listening address, so that a restart after a crash can accept connections at once instead of after about a minute.
-- [ ] Pilot hangs after SIGTERM (also in `v1.1.2`): probably `Worker::Start` and `Worker::Kill` joining the same threads.
+- [x] Pilot: stops within seconds after SIGTERM or SIGINT, also during a job. The job gets SIGTERM with all the programs it started, and is killed after 5 s; it is reported as `Error`, its output is not delivered, and the pilot signs off.
+- [ ] Pilot: a file transfer that is already running is not interrupted by a stop request.
 - [ ] Updates are answered "Ok" before they are written to the frontend DB (about once per second), so a crash can still lose the last second.
 - [x] Released and deployed as `v1.1.2`.
 
