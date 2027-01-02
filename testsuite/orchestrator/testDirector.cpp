@@ -91,6 +91,25 @@ static const DB::Queries::UpdateAction &find_update(const DB::Queries::FindOneAn
   return *update;
 }
 
+// NOTE: Queries::Update carries the same match/update shape as FindOneAndUpdate, so these read either one
+template <typename QueryT>
+static const DB::Queries::Match &find_match_in(const QueryT &query, std::string_view key,
+                                               DB::Queries::ComparisonOp op) {
+  const auto match = std::ranges::find_if(
+      query.match, [key, op](const auto &candidate) { return candidate.key == key && candidate.op == op; });
+  REQUIRE(match != query.match.end());
+  return *match;
+}
+
+template <typename QueryT>
+static const DB::Queries::UpdateAction &find_update_in(const QueryT &query, std::string_view key,
+                                                       DB::Queries::UpdateOp op) {
+  const auto update = std::ranges::find_if(
+      query.update, [key, op](const auto &candidate) { return candidate.key == key && candidate.op == op; });
+  REQUIRE(update != query.update.end());
+  return *update;
+}
+
 // ---------------------------------------------------------------------------
 // ValidateTaskToken
 // ---------------------------------------------------------------------------
@@ -434,6 +453,22 @@ SCENARIO("Director: PilotClaimJob uses one atomic database operation", "[Directo
   REQUIRE(find_update(query, "pilotUuid", DB::Queries::UpdateOp::SET).value == "pilot-1");
   REQUIRE(find_update(query, "retries", DB::Queries::UpdateOp::INC).value == 1);
   REQUIRE(find_update(query, "lastUpdate", DB::Queries::UpdateOp::SET).value.is_number_integer());
+}
+
+SCENARIO("Director: PilotClaimJob turns away an enlisted pilot", "[Director][PilotClaimJob]") {
+  Fixture f;
+  auto director = f.make_director();
+  prime_claim_state(director, "pilot-1");
+  director.m_activePilots.at("pilot-1").stopRequested = true;
+
+  // NOTE: no RunQuery expectation is installed, so trompeloeil fails the test if the director touches the database at
+  // all: an enlisted pilot has to be turned away before it can pick up work
+  const auto result = run_async(director.PilotClaimJob("pilot-1"));
+
+  REQUIRE(result.has_value());
+  const auto &[claim_result] = result.value();
+  REQUIRE(claim_result.has_value());
+  REQUIRE(claim_result.value() == R"({"finished": true, "reason": "stopRequested"})"_json);
 }
 
 SCENARIO("Director: PilotClaimJob preserves empty-tag matching", "[Director][PilotClaimJob]") {
@@ -1342,6 +1377,66 @@ SCENARIO("Director: RemoveSilentPilot", "[Director][Admin]") {
       auto [result] = run_async(director.RemoveSilentPilot("pilot-1")).value();
       REQUIRE_FALSE(result.has_value());
     }
+  }
+}
+
+SCENARIO("Director: StopPilot", "[Director][Admin]") {
+  Fixture f;
+  auto director = f.make_director();
+
+  GIVEN("a registered pilot") {
+    prime_claim_state(director, "pilot-1");
+    DB::Queries::Query captured_query;
+    REQUIRE_CALL(*f.frontMock, RunQuery(trompeloeil::_))
+        .WITH(std::holds_alternative<Queries::Update>(_1) && std::get<Queries::Update>(_1).collection == "pilots")
+        .LR_SIDE_EFFECT(captured_query = _1)
+        .RETURN(json{{"matched_count", 1}, {"modified_count", 1}});
+
+    THEN("it is marked in the database and dropped from the cache") {
+      auto [result] = run_async(director.StopPilot("pilot-1")).value();
+      REQUIRE(result.has_value());
+      REQUIRE(*result == std::size_t{1});
+      REQUIRE_FALSE(director.m_activePilots.count("pilot-1"));
+
+      const auto &query = std::get<Queries::Update>(captured_query);
+      REQUIRE(query.options.limit == 1);
+      REQUIRE(find_match_in(query, "uuid", DB::Queries::ComparisonOp::EQ).value == "pilot-1");
+      REQUIRE(find_update_in(query, "stopRequested", DB::Queries::UpdateOp::SET).value == true);
+    }
+  }
+
+  GIVEN("a pilot that is not registered") {
+    REQUIRE_CALL(*f.frontMock, RunQuery(trompeloeil::_))
+        .WITH(std::holds_alternative<Queries::Update>(_1))
+        .RETURN(json{{"matched_count", 0}, {"modified_count", 0}});
+    THEN("it is reported as an error") {
+      auto [result] = run_async(director.StopPilot("nobody")).value();
+      REQUIRE_FALSE(result.has_value());
+    }
+  }
+}
+
+SCENARIO("Director: StopTaskPilots", "[Director][Admin]") {
+  Fixture f;
+  auto director = f.make_director();
+  prime_claim_state(director, "pilot-1");
+  DB::Queries::Query captured_query;
+  REQUIRE_CALL(*f.frontMock, RunQuery(trompeloeil::_))
+      .WITH(std::holds_alternative<Queries::Update>(_1) && std::get<Queries::Update>(_1).collection == "pilots")
+      .LR_SIDE_EFFECT(captured_query = _1)
+      .RETURN(json{{"matched_count", 2}, {"modified_count", 2}});
+
+  THEN("the task's pilots are enlisted and their cached copies dropped") {
+    auto [result] = run_async(director.StopTaskPilots("task-1")).value();
+    REQUIRE(result.has_value());
+    REQUIRE(*result == std::size_t{2});
+    REQUIRE_FALSE(director.m_activePilots.count("pilot-1"));
+
+    const auto &query = std::get<Queries::Update>(captured_query);
+    // limit 0 means the backend issues update_many rather than update_one
+    REQUIRE(query.options.limit == 0);
+    REQUIRE(find_match_in(query, "tasks", DB::Queries::ComparisonOp::IN).value == json::array({"task-1"}));
+    REQUIRE(find_update_in(query, "stopRequested", DB::Queries::UpdateOp::SET).value == true);
   }
 }
 

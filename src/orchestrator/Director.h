@@ -65,6 +65,9 @@ public:
   ErrorOr<void> UpdateHeartBeat(std::string_view pilotUuid) override;
   Async<ErrorOr<void>> DeleteHeartBeat(std::string_view pilotUuid) override;
 
+  Async<ErrorOr<std::size_t>> StopPilot(std::string_view pilotUuid) override;
+  Async<ErrorOr<std::size_t>> StopTaskPilots(std::string_view taskName) override;
+
   Async<ErrorOr<void>> AddTaskDependency(const std::string &taskName, const std::string &dependsOn) override;
 
   Async<ErrorOr<std::string>> CreateTask(const std::string &task) override;
@@ -108,6 +111,8 @@ private:
     std::string uuid;
     std::vector<std::string> tasks;
     std::vector<std::string> tags;
+    // set by the stopPilot / stopTaskPilots admin commands; served at the pilot's next job claim
+    bool stopRequested{false};
   };
   Async<ErrorOr<PilotInfo>> GetPilotInfo(std::string_view uuid);
   std::unordered_map<std::string, PilotInfo> m_activePilots;

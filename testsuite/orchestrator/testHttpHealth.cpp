@@ -68,6 +68,8 @@ public:
     co_return std::size_t{7};
   }
   Async<ErrorOr<void>> RemoveSilentPilot(std::string_view) override { co_return ErrorOr<void>{}; }
+  Async<ErrorOr<std::size_t>> StopPilot(std::string_view) override { co_return std::size_t{0}; }
+  Async<ErrorOr<std::size_t>> StopTaskPilots(std::string_view) override { co_return std::size_t{0}; }
   Async<ErrorOr<void>> RecordAdminAction(const AdminAction &) override { co_return ErrorOr<void>{}; }
 };
 
@@ -208,6 +210,7 @@ SCENARIO("Server rejects unknown plain HTTP resources", "[Server][HttpHealth]") 
 
 SCENARIO("Server accepts admin commands on the admin port only", "[Server][Admin]") {
   static constexpr auto retry = R"({"command": "retryJobs", "task": "t1", "user": "anna"})";
+  static constexpr auto stop = R"({"command": "stopPilot", "pilotUuid": "uuid-1", "user": "anna"})";
 
   GIVEN("a server with an admin port") {
     RunningServer server{true};
@@ -236,6 +239,15 @@ SCENARIO("Server accepts admin commands on the admin port only", "[Server][Admin
     THEN("the public ports do not know the command") {
       REQUIRE(server.post(0, "/admin", retry).status == 404);
       REQUIRE(server.post(1, "/admin", retry).status == 404);
+      // stopping a pilot must not be reachable by anyone who can talk to the user or pilot ports
+      REQUIRE(server.post(0, "/admin", stop).status == 404);
+      REQUIRE(server.post(1, "/admin", stop).status == 404);
+    }
+
+    THEN("a pilot can be stopped on the admin port") {
+      const auto response = server.post(2, "/admin", stop);
+      REQUIRE(response.status == 200);
+      REQUIRE(json::parse(response.body)["succeeded"] == true);
     }
 
     THEN("a client that leaves early does no harm") {

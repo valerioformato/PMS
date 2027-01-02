@@ -259,6 +259,38 @@ PMS::Async<Server::AdminReply> Server::HandleCommand(AdminCommand &&command) con
                                         action.result = result.error().Message();
                                       co_return co_await record(std::move(action));
                                     },
+                                    // Ask a pilot that is alive to stop at its next job claim
+                                    [this, &record](const OrchCommand<StopPilot> &acmd) -> PMS::Async<AdminReply> {
+                                      auto result = co_await m_director->StopPilot(acmd.cmd.uuid);
+                                      IDirector::AdminAction action{
+                                          .user = acmd.cmd.user,
+                                          .action = "stopPilot",
+                                          // whoever knows the full uuid can act as the pilot, so don't keep it
+                                          .target = acmd.cmd.uuid.substr(0, 8),
+                                          .succeeded = result.has_value(),
+                                          .result = "Pilot will stop at its next job claim",
+                                      };
+                                      if (!result)
+                                        action.result = result.error().Message();
+                                      co_return co_await record(std::move(action));
+                                    },
+                                    // Same, for every pilot subscribed to a task
+                                    [this, &record](const OrchCommand<StopTaskPilots> &acmd) -> PMS::Async<AdminReply> {
+                                      auto result = co_await m_director->StopTaskPilots(acmd.cmd.task);
+                                      IDirector::AdminAction action{
+                                          .user = acmd.cmd.user,
+                                          .action = "stopTaskPilots",
+                                          .target = acmd.cmd.task,
+                                          .succeeded = result.has_value(),
+                                          .result = {},
+                                      };
+                                      if (result)
+                                        action.result = fmt::format("{} pilot(s) will stop at their next job claim",
+                                                                    result.value());
+                                      else
+                                        action.result = result.error().Message();
+                                      co_return co_await record(std::move(action));
+                                    },
                                     // Handle errors
                                     [](const OrchCommand<InvalidCommand> &acmd) -> PMS::Async<AdminReply> {
                                       co_return AdminReply{false, acmd.cmd.errorMessage};

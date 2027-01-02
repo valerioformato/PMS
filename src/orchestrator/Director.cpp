@@ -75,6 +75,14 @@ Async<ErrorOr<json>> Director::PilotClaimJob(std::string_view pilotUuid) {
 
   const auto &pilot_info = maybe_pilot_info.value();
 
+  // NOTE(vformato): a pilot enlisted by an admin command leaves with the very same reply it would get once all its
+  // tasks are inactive, so no pilot-side change is needed. The check comes first so that an enlisted pilot never picks
+  // up a job it is about to hand back
+  if (pilot_info.stopRequested) {
+    m_logger->info("{} pilot {} is enlisted to stop, replying finished", logPrefix, pilot_info.uuid);
+    co_return R"({"finished": true, "reason": "stopRequested"})"_json;
+  }
+
   bool done = true;
   for (const auto &taskName : pilot_info.tasks) {
     done &= !(m_tasks[taskName].IsActive());
@@ -986,6 +994,10 @@ Async<ErrorOr<Director::PilotInfo>> Director::GetPilotInfo(std::string_view uuid
                          [](const auto &task) { return to_string(task); });
   std::ranges::transform(pilot_info_from_db["tags"], std::back_inserter(result.tags),
                          [](const auto &tag) { return to_string(tag); });
+  // NOTE(vformato): pilots registered before the stop commands existed carry no such field
+  if (const auto &flag = pilot_info_from_db.find("stopRequested");
+      flag != pilot_info_from_db.end() && flag->is_boolean())
+    result.stopRequested = flag->get<bool>();
   m_activePilots[uuidString] = result;
   co_return result;
 }
@@ -1233,6 +1245,65 @@ Async<ErrorOr<void>> Director::RemoveSilentPilot(std::string_view pilotUuid) {
     co_return make_error(std::errc::operation_not_permitted, "This pilot is alive");
 
   co_return co_await DeleteHeartBeat(pilotUuid);
+}
+
+Async<ErrorOr<std::size_t>> Director::StopPilot(std::string_view pilotUuid) {
+  auto scheduler = co_await stdexec::read_env(stdexec::get_scheduler);
+
+  auto result = co_await (m_frontDB->RunQuery(m_io_thread_pool.get_scheduler(),
+                                              DB::Queries::Update{
+                                                  .collection = "pilots",
+                                                  .options{.limit = 1},
+                                                  .match = {{"uuid", pilotUuid}},
+                                                  .update = {{"stopRequested", true}},
+                                              }) |
+                          stdexec::continues_on(scheduler));
+  auto query_result = CO_TRY(result);
+
+  // NOTE(vformato): matched, not modified, so that enlisting a pilot twice is not reported as a failure
+  const auto matched = query_result.value("matched_count", 0u);
+  if (matched == 0)
+    co_return make_error(std::errc::no_such_file_or_directory, "This pilot is not registered (anymore)");
+
+  // NOTE(vformato): the claim path reads pilots from this cache, so the entry has to go or the request would stay
+  // invisible until the pilot registers again. Erase only once the write succeeded, so that a failed write leaves the
+  // cache matching the database. A claim racing this write can still be answered from the stale entry, which is
+  // harmless: the request is served at the next claim anyway
+  m_activePilots.erase(std::string{pilotUuid});
+  m_logger->info("Pilot {} enlisted to stop", pilotUuid);
+
+  co_return std::size_t{1};
+}
+
+Async<ErrorOr<std::size_t>> Director::StopTaskPilots(std::string_view taskName) {
+  auto scheduler = co_await stdexec::read_env(stdexec::get_scheduler);
+
+  // NOTE(vformato): named local rather than an inline temporary, matching the other IN matches: building the vector
+  // in place inside the coroutine frame trips an internal compiler error in GCC 14.2
+  const std::vector<std::string_view> wanted{taskName};
+
+  auto result = co_await (m_frontDB->RunQuery(m_io_thread_pool.get_scheduler(),
+                                              DB::Queries::Update{
+                                                  .collection = "pilots",
+                                                  .match = {{"tasks", wanted, DB::Queries::ComparisonOp::IN}},
+                                                  .update = {{"stopRequested", true}},
+                                              }) |
+                          stdexec::continues_on(scheduler));
+  auto query_result = CO_TRY(result);
+
+  // NOTE(vformato): drop the cached copies of these pilots, as StopPilot does. Collect first, erasing while iterating
+  // would invalidate the iterators
+  std::vector<std::string> stale;
+  for (const auto &[uuid, info] : m_activePilots)
+    if (std::ranges::find(info.tasks, taskName) != info.tasks.end())
+      stale.push_back(uuid);
+  for (const auto &uuid : stale)
+    m_activePilots.erase(uuid);
+
+  const auto matched = query_result.value("matched_count", 0u);
+  m_logger->info("Enlisted {} pilot(s) of task {} to stop", matched, taskName);
+
+  co_return static_cast<std::size_t>(matched);
 }
 
 Async<ErrorOr<void>> Director::RecordAdminAction(const AdminAction &action) {

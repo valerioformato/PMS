@@ -288,6 +288,16 @@ SCENARIO("toAdminCommand", "[CommandParser][Admin]") {
     auto remove = toAdminCommand(json::parse(R"({"command": "removePilot", "pilotUuid": "uuid-1", "user": "anna"})"));
     REQUIRE(std::holds_alternative<OrchCommand<RemovePilot>>(remove));
     REQUIRE(std::get<OrchCommand<RemovePilot>>(remove).cmd.uuid == "uuid-1");
+
+    auto stop = toAdminCommand(json::parse(R"({"command": "stopPilot", "pilotUuid": "uuid-1", "user": "anna"})"));
+    REQUIRE(std::holds_alternative<OrchCommand<StopPilot>>(stop));
+    REQUIRE(std::get<OrchCommand<StopPilot>>(stop).cmd.uuid == "uuid-1");
+    REQUIRE(std::get<OrchCommand<StopPilot>>(stop).cmd.user == "anna");
+
+    auto stop_task = toAdminCommand(json::parse(R"({"command": "stopTaskPilots", "task": "t1", "user": "anna"})"));
+    REQUIRE(std::holds_alternative<OrchCommand<StopTaskPilots>>(stop_task));
+    REQUIRE(std::get<OrchCommand<StopTaskPilots>>(stop_task).cmd.task == "t1");
+    REQUIRE(std::get<OrchCommand<StopTaskPilots>>(stop_task).cmd.user == "anna");
   }
 
   GIVEN("messages with something missing or wrong") {
@@ -296,6 +306,10 @@ SCENARIO("toAdminCommand", "[CommandParser][Admin]") {
              R"({"command": "retryJobs", "user": "anna"})",
              R"({"command": "removePilot", "pilotUuid": "uuid-1"})",
              R"({"command": "removePilot", "user": "anna"})",
+             R"({"command": "stopPilot", "pilotUuid": "uuid-1"})",
+             R"({"command": "stopPilot", "user": "anna"})",
+             R"({"command": "stopTaskPilots", "task": "t1"})",
+             R"({"command": "stopTaskPilots", "user": "anna"})",
              R"({"command": "clearTask", "task": "t1", "user": "anna"})",
              R"({"command": 3})",
              R"({})",
@@ -310,6 +324,11 @@ SCENARIO("toAdminCommand", "[CommandParser][Admin]") {
     auto msg = json::parse(R"({"command": "retryJobs", "task": "t1", "user": "anna"})");
     REQUIRE(std::holds_alternative<OrchCommand<InvalidCommand>>(toUserCommand(msg)));
     REQUIRE(std::holds_alternative<OrchCommand<InvalidCommand>>(toPilotCommand(msg)));
+
+    // stopping a pilot must not be reachable from the pilot-facing protocol either
+    auto stop = json::parse(R"({"command": "stopPilot", "pilotUuid": "uuid-1", "user": "anna"})");
+    REQUIRE(std::holds_alternative<OrchCommand<InvalidCommand>>(toUserCommand(stop)));
+    REQUIRE(std::holds_alternative<OrchCommand<InvalidCommand>>(toPilotCommand(stop)));
   }
 }
 

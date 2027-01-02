@@ -46,6 +46,8 @@ enum class PilotCommandType {
 enum class AdminCommandType {
   RetryJobs,
   RemovePilot,
+  StopPilot,
+  StopTaskPilots,
 };
 
 const std::unordered_map<std::string_view, UserCommandType> commandLUT{
@@ -74,6 +76,8 @@ const std::unordered_map<std::string_view, PilotCommandType> pilotCommandLUT{
 const std::unordered_map<std::string_view, AdminCommandType> adminCommandLUT{
     {"retryJobs"sv, AdminCommandType::RetryJobs},
     {"removePilot"sv, AdminCommandType::RemovePilot},
+    {"stopPilot"sv, AdminCommandType::StopPilot},
+    {"stopTaskPilots"sv, AdminCommandType::StopTaskPilots},
 };
 
 } // namespace
@@ -237,6 +241,16 @@ AdminCommand toAdminCommand(const json &msg) {
     if (ValidateJsonCommand<RemovePilot>(msg))
       return OrchCommand<RemovePilot>{to_string(msg["pilotUuid"]), to_string(msg["user"])};
     errorMessage = fmt::format("Invalid command arguments. Required fields are: {}", RemovePilot::requiredFields);
+    break;
+  case AdminCommandType::StopPilot:
+    if (ValidateJsonCommand<StopPilot>(msg))
+      return OrchCommand<StopPilot>{to_string(msg["pilotUuid"]), to_string(msg["user"])};
+    errorMessage = fmt::format("Invalid command arguments. Required fields are: {}", StopPilot::requiredFields);
+    break;
+  case AdminCommandType::StopTaskPilots:
+    if (ValidateJsonCommand<StopTaskPilots>(msg))
+      return OrchCommand<StopTaskPilots>{to_string(msg["task"]), to_string(msg["user"])};
+    errorMessage = fmt::format("Invalid command arguments. Required fields are: {}", StopTaskPilots::requiredFields);
     break;
   }
 

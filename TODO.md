@@ -7,6 +7,9 @@
 - [x] Admin port (`adminPort` in the config, off by default): `POST /admin` with a JSON body, plain HTTP. It asks for no token, so it must never be exposed outside the cluster.
 - [x] `retryJobs`: put all jobs of a task that ended badly (`Failed`, `Error`, transfer errors) back to `Pending` with all their retries.
 - [x] `removePilot`: retire a pilot that sent no heartbeat for 3 minutes. Refuses if the pilot is alive.
+- [x] `stopPilot`: mark a registered pilot so that it stops itself at its next job claim, however long it has been sending heartbeats. Unlike `removePilot` it works on a live pilot, and the pilot keeps its entry until it signs off on its own.
+- [x] `stopTaskPilots`: the same for every pilot subscribed to a task.
+- [ ] `stopPilot` takes effect only at the next claim: the server cannot interrupt a pilot that is already running a job, so a long job runs to completion. Killing a running job needs a message the pilot receives while it waits, which is not what the claim reply is for.
 - [x] Every admin action is logged and kept in the backend DB (`adminActions` collection): who, what, when, result.
 - [x] `resetJobs` needed no token although the user port is public. It now takes `task` and `token` like the other commands, and only resets jobs of that task.
 - [ ] `findJobs`, `findPilots` and `createTask` still need no token.

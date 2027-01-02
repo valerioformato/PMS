@@ -165,7 +165,12 @@ void Worker::MainLoop(std::stop_token stoken, HeartBeat &heartbeat) {
     }
 
     if (job.contains("finished")) {
-      spdlog::info("Worker: no jobs available. Exiting...");
+      // NOTE(vformato): the server also sends "finished" to a pilot an admin asked to stop, which is not the same as
+      // running out of work, so tell the two apart in the log
+      if (job.contains("reason") && job["reason"] == "stopRequested")
+        spdlog::info("Worker: the server asked us to stop. Exiting...");
+      else
+        spdlog::info("Worker: no jobs available. Exiting...");
       m_stop_source.request_stop();
       continue;
     } else if (job.contains("sleep")) {

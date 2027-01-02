@@ -61,6 +61,10 @@ public:
   virtual Async<ErrorOr<std::size_t>> RetryJobs(std::string_view taskname) = 0;
   // Remove a pilot that stopped sending heartbeats. Refuses if the pilot is alive
   virtual Async<ErrorOr<void>> RemoveSilentPilot(std::string_view pilotUuid) = 0;
+  // Ask a pilot to stop at its next job claim. Works on a pilot that is alive. Returns how many pilots were enlisted
+  virtual Async<ErrorOr<std::size_t>> StopPilot(std::string_view pilotUuid) = 0;
+  // Same, for every pilot subscribed to a task
+  virtual Async<ErrorOr<std::size_t>> StopTaskPilots(std::string_view taskName) = 0;
 
   struct AdminAction {
     std::string user;

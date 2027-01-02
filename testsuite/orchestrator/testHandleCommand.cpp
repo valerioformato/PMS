@@ -55,6 +55,8 @@ public:
   ErrorOr<void> reset_failed_jobs_result{};
   ErrorOr<std::size_t> retry_jobs_result{std::size_t{3}};
   ErrorOr<void> remove_pilot_result{};
+  ErrorOr<std::size_t> stop_pilot_result{std::size_t{1}};
+  ErrorOr<std::size_t> stop_task_pilots_result{std::size_t{2}};
   ErrorOr<void> record_result{};
   std::vector<AdminAction> recorded;
   OperationResult add_new_job_result = OperationResult::Success;
@@ -105,6 +107,10 @@ public:
   Async<ErrorOr<std::size_t>> RetryJobs(std::string_view) override { co_return retry_jobs_result; }
 
   Async<ErrorOr<void>> RemoveSilentPilot(std::string_view) override { co_return remove_pilot_result; }
+
+  Async<ErrorOr<std::size_t>> StopPilot(std::string_view) override { co_return stop_pilot_result; }
+
+  Async<ErrorOr<std::size_t>> StopTaskPilots(std::string_view) override { co_return stop_task_pilots_result; }
 
   Async<ErrorOr<void>> RecordAdminAction(const AdminAction &action) override {
     recorded.push_back(action);
@@ -588,6 +594,55 @@ SCENARIO("HandleCommand: RemovePilot", "[Server][HandleCommand][Admin]") {
     mock->remove_pilot_result = make_error(std::errc::operation_not_permitted, "This pilot is alive");
     auto reply = run_admin(server, command);
     THEN("the reply is a failure") { REQUIRE_FALSE(reply.succeeded); }
+  }
+}
+
+SCENARIO("HandleCommand: StopPilot", "[Server][HandleCommand][Admin]") {
+  auto mock = std::make_shared<MockDirector>();
+  ServerProxy server{mock};
+  const OrchCommand<StopPilot> command{{.uuid = "12345678-1234-1234-1234-123456789abc", .user = "anna"}};
+
+  WHEN("the director enlists the pilot") {
+    auto reply = run_admin(server, command);
+    THEN("only the start of the uuid is recorded") {
+      REQUIRE(reply.succeeded);
+      REQUIRE(mock->recorded.size() == 1);
+      REQUIRE(mock->recorded[0].action == "stopPilot");
+      REQUIRE(mock->recorded[0].target == "12345678");
+    }
+  }
+
+  WHEN("the pilot is not registered") {
+    mock->stop_pilot_result =
+        make_error(std::errc::no_such_file_or_directory, "This pilot is not registered (anymore)");
+    auto reply = run_admin(server, command);
+    THEN("the reply is a failure") { REQUIRE_FALSE(reply.succeeded); }
+  }
+}
+
+SCENARIO("HandleCommand: StopTaskPilots", "[Server][HandleCommand][Admin]") {
+  auto mock = std::make_shared<MockDirector>();
+  ServerProxy server{mock};
+  const OrchCommand<StopTaskPilots> command{{.task = "myTask", .user = "anna"}};
+
+  WHEN("the director enlists the task's pilots") {
+    auto reply = run_admin(server, command);
+    THEN("the task and the count are recorded") {
+      REQUIRE(reply.succeeded);
+      REQUIRE(mock->recorded.size() == 1);
+      REQUIRE(mock->recorded[0].action == "stopTaskPilots");
+      REQUIRE(mock->recorded[0].target == "myTask");
+      REQUIRE(reply.message == "2 pilot(s) will stop at their next job claim");
+    }
+  }
+
+  WHEN("no pilot is subscribed") {
+    mock->stop_task_pilots_result = std::size_t{0};
+    auto reply = run_admin(server, command);
+    THEN("the reply still succeeds and says so") {
+      REQUIRE(reply.succeeded);
+      REQUIRE(reply.message == "0 pilot(s) will stop at their next job claim");
+    }
   }
 }
 

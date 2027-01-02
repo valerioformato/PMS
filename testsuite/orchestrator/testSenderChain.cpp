@@ -64,6 +64,8 @@ public:
   Async<ErrorOr<void>> ResetFailedJobs(std::string_view) override { co_return ErrorOr<void>{}; }
   Async<ErrorOr<std::size_t>> RetryJobs(std::string_view) override { co_return std::size_t{0}; }
   Async<ErrorOr<void>> RemoveSilentPilot(std::string_view) override { co_return ErrorOr<void>{}; }
+  Async<ErrorOr<std::size_t>> StopPilot(std::string_view) override { co_return std::size_t{0}; }
+  Async<ErrorOr<std::size_t>> StopTaskPilots(std::string_view) override { co_return std::size_t{0}; }
   Async<ErrorOr<void>> RecordAdminAction(const AdminAction &) override { co_return ErrorOr<void>{}; }
 };
 

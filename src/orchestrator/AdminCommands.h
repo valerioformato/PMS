@@ -27,5 +27,23 @@ struct RemovePilot {
   constexpr static std::array requiredFields{"pilotUuid"sv, "user"sv};
 };
 
+// Ask a pilot to stop. Unlike RemovePilot this works on a pilot that is alive: the request is recorded on the pilot
+// and served at its next job claim, which gets the "finished" reply instead of a job. The pilot is not removed, so it
+// keeps its registration and keeps heartbeating until it exits by itself
+struct StopPilot {
+  std::string uuid;
+  std::string user;
+
+  constexpr static std::array requiredFields{"pilotUuid"sv, "user"sv};
+};
+
+// Same request, for every pilot subscribed to a task
+struct StopTaskPilots {
+  std::string task;
+  std::string user;
+
+  constexpr static std::array requiredFields{"task"sv, "user"sv};
+};
+
 } // namespace PMS::Orchestrator
 #endif // PMS_ADMINCOMMANDS_H

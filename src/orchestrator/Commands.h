@@ -30,7 +30,8 @@ using PilotCommand = std::variant<OrchCommand<InvalidCommand>, OrchCommand<Claim
                                   OrchCommand<RegisterNewPilot>, OrchCommand<UpdateHeartBeat>,
                                   OrchCommand<DeleteHeartBeat>, OrchCommand<Test>>;
 
-using AdminCommand = std::variant<OrchCommand<InvalidCommand>, OrchCommand<RetryJobs>, OrchCommand<RemovePilot>>;
+using AdminCommand = std::variant<OrchCommand<InvalidCommand>, OrchCommand<RetryJobs>, OrchCommand<RemovePilot>,
+                                  OrchCommand<StopPilot>, OrchCommand<StopTaskPilots>>;
 
 template <typename Command> static inline bool ValidateJsonCommand(const json &msg) {
   return std::accumulate(begin(Command::requiredFields), end(Command::requiredFields), true,
